@@ -537,6 +537,15 @@ def _send_menu(cfg, data, conn):
 # --------------------------------------------------------------------------- #
 def notify_new_account(user_id, requested_plan=''):
     """Announce a new trial/sign-up to the administrator (non-blocking)."""
+    _notify_account(user_id, requested_plan, '🎁 New verified trial')
+
+
+def notify_pending_signup(user_id, requested_plan=''):
+    """Alert when a pending sign-up starts; the trial clock is not running yet."""
+    _notify_account(user_id, requested_plan, '🕓 New pending sign-up')
+
+
+def _notify_account(user_id, requested_plan='', title='🎁 New trial'):
     cfg = config()
     if not cfg.get('enabled') or not cfg.get('token') or not cfg.get('chat_ids'):
         return
@@ -544,17 +553,35 @@ def notify_new_account(user_id, requested_plan=''):
         conn = db.connect()
         try:
             user = db.one(conn, 'SELECT * FROM users WHERE id=?', (int(user_id),)) or {}
+            guard = db.one(conn, 'SELECT * FROM signup_guards WHERE user_id=? '
+                                 'ORDER BY id DESC LIMIT 1', (int(user_id),)) or {}
+            company = db.one(conn, 'SELECT name FROM company WHERE id=?',
+                             (int(user.get('company_id') or 0),)) or {}
+            recent = 0
+            if guard.get('fingerprint'):
+                recent = db.scalar(
+                    conn, 'SELECT COUNT(*) FROM signup_guards WHERE fingerprint=? AND created_at>=?',
+                    (guard.get('fingerprint'), time.time() - 86400))
         finally:
             conn.close()
     except Exception:
         user = {}
+        guard = {}
+        company = {}
+        recent = 0
     info = license_lib.plan(requested_plan) if requested_plan else None
-    lines = ['🎁 New trial',
+    lines = [title,
              f"User: {user.get('full_name') or user.get('username') or user_id} "
              f"(@{user.get('username') or ''})",
+             f"Email: {user.get('email') or '—'}",
+             f"Phone: {user.get('phone') or '—'}",
+             f"Company: {company.get('name') or '—'} (#{user.get('company_id') or '—'})",
              f"Requested plan: {info['en'] if info else '14-day trial'}",
-             f"Device: {platform.node() or 'server'} ({platform.system().lower() or platform.platform()})",
-             f"Device ID: {license_lib.machine_id()}",
+             f"IP: {guard.get('ip') or '—'} ({guard.get('ip_prefix') or '—'})",
+             f"Fingerprint: {(guard.get('fingerprint') or '—')[:20]}",
+             f"Device ID: {(guard.get('device_id') or '—')[:20]}",
+             f"User agent: {(guard.get('user_agent') or '—')[:80]}",
+             f"Sign-ups from this device in 24h: {recent}",
              f"Time: {time.strftime('%Y-%m-%d %H:%M')}"]
     threading.Thread(target=send, args=(cfg, '\n'.join(lines)), daemon=True).start()
 

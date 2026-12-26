@@ -1,0 +1,45 @@
+{% extends 'base.html' %}
+{% block content %}
+<div class="grid grid-side">
+  <div class="stack">
+    <div class="card">
+      <div class="card-head">
+        <span class="card-title">{{ t('phone_verification') }}</span>
+        <div class="card-actions">
+          <span class="badge {{ 'b-ok' if verified else 'b-warn' }}">{{ t('verified') if verified else t('not_verified') }}</span>
+        </div>
+      </div>
+      <div class="card-body">
+        {% if error %}<div class="flash danger" style="margin-bottom:12px">{{ error }}</div>{% endif %}
+        {% if verified %}
+        <div class="flash success">{{ icon('check')|safe }}<div>{{ t('phone_verified_msg') }}</div></div>
+        {% else %}
+        <p class="sub">{{ t('phone_verify_hint') }}</p>
+        <div class="kv">
+          <dt>{{ t('phone') }}</dt><dd class="mono">{{ phone or '—' }}</dd>
+        </div>
+        {% if not sms_ready %}
+        <div class="flash warning" style="margin-top:12px">{{ t('sms_not_configured') }}</div>
+        {% endif %}
+        <form method="post" action="{{ url_for('phone_verify') }}" style="margin-top:14px">
+          <input type="hidden" name="action" value="send">
+          <button class="btn btn-primary" type="submit" {{ 'disabled' if not sms_ready or not phone }}>
+            {{ icon('receipt')|safe }} {{ t('send_otp') }}</button>
+        </form>
+        <hr class="hr">
+        <form method="post" action="{{ url_for('phone_verify') }}" class="row">
+          <input type="hidden" name="action" value="verify">
+          <input class="input mono" name="otp" inputmode="numeric" maxlength="6"
+                 autocomplete="one-time-code" placeholder="{{ t('otp_code') }}" required>
+          <button class="btn btn-primary" type="submit">{{ t('verify_phone') }}</button>
+        </form>
+        {% endif %}
+      </div>
+    </div>
+  </div>
+  <div class="stack"><div class="card"><div class="card-body">
+    <div class="section-label">{{ t('security') }}</div>
+    <p class="tiny muted">{{ t('phone_verify_security_hint') }}</p>
+  </div></div></div>
+</div>
+{% endblock %}

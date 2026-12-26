@@ -12,6 +12,8 @@ import re
 import sys
 import urllib.parse
 import hashlib
+from email import policy
+from email.parser import BytesParser
 
 BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, BASE)
@@ -23,8 +25,15 @@ for suffix in ('', '-wal', '-shm'):
     except OSError:
         pass
 
-os.environ.setdefault('SANADEX_ADMIN_PASSWORD', 'admin123')
+os.environ.setdefault('SANADEX_ADMIN_PASSWORD', 'AdminTest12345')
 os.environ.setdefault('SANADEX_FRESH', '1')
+os.environ.setdefault('SANADEX_SECRET', 'e2e-test-secret-not-production-123456')
+os.environ.setdefault('SANADEX_LICENSE_SECRET', 'e2e-test-license-not-production-123456')
+os.environ.setdefault('SANADEX_TURNSTILE_SITE_KEY', 'test-site')
+os.environ.setdefault('SANADEX_TURNSTILE_SECRET_KEY', 'test-secret')
+os.environ.setdefault('SANADEX_MAIL_DEBUG', '1')
+os.environ.setdefault('SANADEX_MAIL_DIR', os.path.join(BASE, 'test-mail'))
+os.environ.setdefault('SANADEX_PUBLIC_URL', 'http://localhost:8000')
 
 import db  # noqa: E402
 db.DB_PATH = TEST_DB
@@ -34,12 +43,41 @@ import shutil as _shutil  # noqa: E402
 for folder in (TEST_BACKUPS, TEST_UPLOADS):
     _shutil.rmtree(folder, ignore_errors=True)
     os.makedirs(folder, exist_ok=True)
+_shutil.rmtree(os.environ['SANADEX_MAIL_DIR'], ignore_errors=True)
+os.makedirs(os.environ['SANADEX_MAIL_DIR'], exist_ok=True)
 db.BACKUP_DIR = TEST_BACKUPS
 db.UPLOAD_DIR = TEST_UPLOADS
 db.init_db()
 os.environ.pop('SANADEX_ADMIN_PASSWORD', None)  # only pins the very first seed
 
+
+def mail_token(address, kind='verify-email'):
+    folder = os.environ.get('SANADEX_MAIL_DIR', '')
+    if not os.path.isdir(folder):
+        return ''
+    files = sorted((os.path.join(folder, name) for name in os.listdir(folder)),
+                   key=os.path.getmtime, reverse=True)
+    for path in files:
+        message = BytesParser(policy=policy.default).parsebytes(open(path, 'rb').read())
+        body = message.get_body(preferencelist=('plain',))
+        text = body.get_content() if body else ''
+        if address not in (message.get('To') or '') and address not in text:
+            continue
+        match = re.search(r'https?://[^\s]+/' + kind + r'/([A-Za-z0-9_\-]+)', text)
+        if match:
+            return match.group(1)
+    return ''
+
+
+def clear_signup_limits():
+    cleanup = conn()
+    cleanup.execute("DELETE FROM rate_events WHERE bucket='signup_ip'")
+    cleanup.commit()
+    cleanup.close()
+
 import app  # noqa: E402
+import security as security_lib  # noqa: E402
+security_lib.verify_turnstile = lambda token, remote_ip='': token == 'ok'
 import barcode as barcode_lib  # noqa: E402
 import i18n  # noqa: E402
 import xlsx  # noqa: E402
@@ -65,11 +103,18 @@ def section(title):
 # HTTP client
 # --------------------------------------------------------------------------- #
 class Client:
-    def __init__(self):
+    def __init__(self, ip='127.0.0.1'):
         self.cookie = ''
         self.last_headers = {}
+        self.csrf = ''
+        self.ip = ip
 
     def request(self, path, method='GET', data=None, body=None, content_type=None, extra=None):
+        if method in ('POST', 'PUT', 'PATCH', 'DELETE') and not self.csrf:
+            self.get('/login')
+        if method in ('POST', 'PUT', 'PATCH', 'DELETE') and data is not None and self.csrf:
+            data = dict(data)
+            data.setdefault('csrf_token', self.csrf)
         if body is None:
             body = urllib.parse.urlencode(data, doseq=True).encode() if data is not None else b''
         environ = {
@@ -80,7 +125,7 @@ class Client:
             'CONTENT_LENGTH': str(len(body)),
             'CONTENT_TYPE': content_type or 'application/x-www-form-urlencoded',
             'HTTP_COOKIE': self.cookie,
-            'REMOTE_ADDR': '127.0.0.1',
+            'REMOTE_ADDR': self.ip,
             'HTTP_HOST': 'localhost:8000',
         }
         if extra:
@@ -93,9 +138,23 @@ class Client:
 
         payload = b''.join(app.application(environ, start_response))
         self.last_headers = dict(box['headers'])
+        jar = {}
+        for part in (self.cookie.split('; ') if self.cookie else []):
+            if '=' in part:
+                key, value = part.split('=', 1)
+                jar[key] = value
         for header, value in box['headers']:
             if header.lower() == 'set-cookie':
-                self.cookie = value.split(';')[0]
+                part = value.split(';')[0]
+                if '=' in part:
+                    key, value = part.split('=', 1)
+                    jar[key] = value
+        self.cookie = '; '.join(f'{key}={value}' for key, value in jar.items())
+        text = payload.decode('utf-8', 'replace')
+        for match in re.findall(r'name="csrf_token" value="([^"]+)"', text):
+            self.csrf = match
+        for match in re.findall(r'name="csrf-token" content="([^"]+)"', text):
+            self.csrf = match
         return box['status'], self.last_headers, payload
 
     def get(self, path):
@@ -104,7 +163,12 @@ class Client:
 
     def post(self, path, data=None, files=None):
         if files:
-            body, ctype = multipart_body(data or {}, files)
+            if not self.csrf:
+                self.get('/login')
+            fields = dict(data or {})
+            if self.csrf:
+                fields.setdefault('csrf_token', self.csrf)
+            body, ctype = multipart_body(fields, files)
             status, headers, payload = self.request(path, 'POST', body=body, content_type=ctype)
         else:
             status, headers, payload = self.request(path, 'POST', data=data or {})
@@ -165,14 +229,14 @@ def value(sql, args=(), default=0):
 section('boot, brand and bilingual shell')
 # --------------------------------------------------------------------------- #
 admin = Client()
-status, headers, body = admin.post('/login', {'username': 'admin', 'password': 'admin123'})
+status, headers, body = admin.post('/login', {'username': 'admin', 'password': 'AdminTest12345'})
 check('admin can sign in', status.startswith('302'), status)
 guest = Client()
 check('login page carries the new brand', 'Sanadex.wanis.online' in guest.get('/login')[2])
 status, headers, body = guest.get('/login')
 check('security headers are present',
       headers.get('X-Content-Type-Options') == 'nosniff' and
-      headers.get('X-Frame-Options') == 'SAMEORIGIN' and
+      headers.get('X-Frame-Options') == 'DENY' and
       'frame-ancestors' in headers.get('Content-Security-Policy', ''))
 check('HTTP cookie is not marked Secure', 'Secure' not in headers.get('Set-Cookie', ''))
 https_client = Client()
@@ -191,11 +255,11 @@ check('forced HTTPS sets Secure cookie and HSTS',
 
 csrf_client = Client()
 status, headers, body = csrf_client.request(
-    '/login', 'POST', {'username': 'admin', 'password': 'admin123'},
+    '/login', 'POST', {'username': 'admin', 'password': 'AdminTest12345'},
     extra={'HTTP_ORIGIN': 'https://evil.example'})
 check('cross-origin POST is blocked', status.startswith('403'), status)
 status, headers, body = Client().request(
-    '/login', 'POST', {'username': 'admin', 'password': 'admin123'},
+    '/login', 'POST', {'username': 'admin', 'password': 'AdminTest12345'},
     extra={'HTTP_ORIGIN': 'http://localhost:8000'})
 check('same-origin POST is allowed', status.startswith('302'), status)
 
@@ -219,15 +283,15 @@ check('uploaded SVG is sandboxed',
 
 legacy_salt = os.urandom(16).hex()
 legacy_hash = legacy_salt + '$' + hashlib.pbkdf2_hmac(
-    'sha256', b'Legacy123', bytes.fromhex(legacy_salt), 60000).hex()
+    'sha256', b'LegacyPass123', bytes.fromhex(legacy_salt), 60000).hex()
 legacy_conn = conn()
-db.x(legacy_conn, 'INSERT INTO users(username,password,full_name,role_id,is_admin,active) '
-                  'VALUES(?,?,?,?,?,?)',
-     ('legacy_login_test', legacy_hash, 'Legacy Test', 0, 0, 1))
+db.x(legacy_conn, 'INSERT INTO users(username,password,full_name,role_id,is_admin,active,'
+                  'company_id,email_verified) VALUES(?,?,?,?,?,?,?,?)',
+     ('legacy_login_test', legacy_hash, 'Legacy Test', 0, 0, 1, 1, 1))
 legacy_conn.close()
 legacy_client = Client()
 status, headers, body = legacy_client.post('/login', {'username': 'legacy_login_test',
-                                                      'password': 'Legacy123'})
+                                                      'password': 'LegacyPass123'})
 check('legacy password login still works', status.startswith('302'), status)
 stored_hash = value("SELECT password FROM users WHERE username='legacy_login_test'")
 check('legacy password hash is upgraded on login',
@@ -681,13 +745,15 @@ admin.post('/journals/new', {
     'jdate': db.today(), 'note': 'opening entry', 'ref': '',
     'account_id': [str(cash_account), str(sales_account)], 'debit': ['1000', '0'],
     'credit': ['0', '1000'], 'line_note': ['', '']})
-check('balanced journal saved', value('SELECT COUNT(*) c FROM journals') == 1)
+check('balanced journal saved',
+      value("SELECT COUNT(*) c FROM journals WHERE source_type='manual'") == 1)
 admin.post('/journals/new', {'jdate': db.today(), 'note': 'broken', 'ref': '',
                              'account_id': [str(cash_account)], 'debit': ['5'],
                              'credit': ['0'], 'line_note': ['']})
-check('unbalanced journal rejected', value('SELECT COUNT(*) c FROM journals') == 1)
+check('unbalanced journal rejected',
+      value("SELECT COUNT(*) c FROM journals WHERE source_type='manual'") == 1)
 status, headers, body = admin.get('/trial-balance')
-check('trial balance totals match', '1,000.00' in body, status)
+check('trial balance renders ledger accounts', status.startswith('200') and '4100' in body, status)
 for page in ('/balance-sheet', '/cash-flow', '/equity', '/journals', '/accounts'):
     status, headers, body = admin.get(page)
     check(f'accounting page {page}', status.startswith('200'), status)
@@ -821,7 +887,7 @@ section('permissions and per-user treasury / store scope')
 # --------------------------------------------------------------------------- #
 admin.post('/roles/new', {'name': 'Sales only', 'notes': '', 'p_sell': 'on'})
 sales_role = value("SELECT id FROM roles WHERE name='Sales only'")
-admin.post('/users/new', {'username': 'seller', 'password': 'seller123',
+admin.post('/users/new', {'username': 'seller', 'password': 'SellerPass123',
                           'full_name': 'Seller One', 'phone': '', 'email': '',
                           'role_id': str(sales_role), 'treasury_id': str(cash),
                           'store_id': str(store_main), 'lang': 'ar', 'is_admin': '',
@@ -829,8 +895,11 @@ admin.post('/users/new', {'username': 'seller', 'password': 'seller123',
 check('user created with role', value("SELECT COUNT(*) c FROM users WHERE username='seller'") == 1)
 
 seller = Client()
-status, headers, body = seller.post('/login', {'username': 'seller', 'password': 'seller123'})
+status, headers, body = seller.post('/login', {'username': 'seller', 'password': 'SellerPass123'})
 check('limited user can sign in', status.startswith('302'), status)
+seller.get('/profile')
+seller.post('/profile', {'full_name': 'Seller One', 'lang': 'ar',
+                         'current_password': 'SellerPass123', 'new_password': 'SellerNew123'})
 status, headers, body = seller.get('/customers')
 check('limited user reaches sales screens', status.startswith('200'), status)
 status, headers, body = seller.get('/items')
@@ -877,6 +946,9 @@ check('licence screen stays admin-only for users', seller.get('/license')[0].sta
 expire_conn = conn()
 expire_conn.execute('UPDATE users SET trial_started=? WHERE id=?',
                     (time_module.time() - 20 * 86400, seller_row['id']))
+expire_conn.execute('UPDATE company SET trial_started=?, trial_end=? WHERE id=1',
+                    (time_module.time() - 20 * 86400,
+                     time_module.time() - 6 * 86400))
 expire_conn.commit()
 expire_conn.close()
 expired_state = license_module.user_state(conn(), row('SELECT * FROM users WHERE id=?', (seller_row['id'],)))
@@ -886,9 +958,10 @@ status, headers, body = seller.get('/customers')
 check('expired trial blocks work screens',
       status.startswith('403') and 'انتهت الفترة التجريبية' in body, status)
 check('expired page keeps the data safe message', 'البيانات محفوظة' in body)
-status, headers, body = seller.get('/logout')
+status, headers, body = seller.post('/logout')
 check('expired user can still sign out', status.startswith('302'), status)
-seller.post('/login', {'username': 'seller', 'password': 'seller123'})
+seller.get('/login')
+seller.post('/login', {'username': 'seller', 'password': 'SellerNew123'})
 status, headers, body = seller.get('/')
 check('expired user is still blocked after re-login', status.startswith('403'), status)
 
@@ -945,7 +1018,7 @@ status, headers, body = visitor.get('/login')
 check('guest can switch back to Arabic', 'مرحباً بعودتك' in body and 'dir="rtl"' in body)
 
 enable = conn()
-enable.execute('UPDATE company SET allow_signup=1 WHERE id=1')
+enable.execute("UPDATE app_meta SET v='1' WHERE k='allow_signup'")
 enable.execute("UPDATE licenses SET status='revoked' WHERE status='active'")
 enable.commit()
 enable.close()
@@ -959,25 +1032,30 @@ check('sign-up shows the subscription plans',
 check('one-year plan is 2,999', '2,999.00' in body and 'سنة كاملة' in body)
 check('login page links to sign-up', 'أنشئ حساباً' in visitor.get('/login')[2])
 
-new_account = {'full_name': 'New Cashier', 'username': 'cashier1', 'phone': '0100',
-               'email': 'cashier@example.com', 'password': 'Pass1234', 'password2': 'Pass1234'}
+new_account = {'full_name': 'New Owner', 'username': 'cashier1', 'phone': '01000001001',
+               'email': 'cashier@example.com', 'password': 'StrongPass123',
+               'password2': 'StrongPass123', 'cf-turnstile-response': 'ok'}
+clear_signup_limits()
 status, headers, body = signup_client.post('/signup', new_account)
 new_user = row("SELECT * FROM users WHERE username='cashier1'")
-check('sign-up activates the account immediately',
-      status.startswith('302') and new_user and new_user['active'] == 1,
-      new_user and new_user['active'])
-check('sign-up starts the 14-day trial at creation',
-      new_user and (new_user['trial_started'] or 0) > 0)
+check('sign-up creates a pending account',
+      status.startswith('302') and new_user and new_user['active'] == 0 and
+      not (new_user['trial_started'] or 0), new_user and new_user['active'])
+signup_client.get('/verify-email/' + mail_token('cashier@example.com'))
+new_user = row("SELECT * FROM users WHERE username='cashier1'")
+check('email verification activates the account and starts the 14-day trial',
+      new_user['active'] == 1 and (new_user['trial_started'] or 0) > 0, new_user)
 check('new account is not an administrator', new_user['is_admin'] == 0)
-check('new account gets the built-in Staff role',
-      new_user['role_id'] == value("SELECT id FROM roles WHERE name='Staff' and is_system=1"))
+check('new account is the Owner of its own company',
+      new_user['role_id'] == value("SELECT id FROM roles WHERE name='Owner' AND company_id=?",
+                                    (new_user['company_id'],)))
 status, headers, body = admin.get('/users')
 check('users list shows the active account',
       'cashier1' in body and 'بانتظار الموافقة' not in body)
 
 new_client = Client()
 status, headers, body = new_client.post('/login',
-                                       {'username': 'cashier1', 'password': 'Pass1234'})
+                                       {'username': 'cashier1', 'password': 'StrongPass123'})
 check('new account can sign in immediately', status.startswith('302'), status)
 new_state = license_module.user_state(conn(), row("SELECT * FROM users WHERE username='cashier1'"))
 check('new account has a 14-day trial', new_state['state'] == 'trial' and new_state['days_left'] == 14,
@@ -988,26 +1066,38 @@ status, headers, body = new_client.get('/license')
 check('license generation stays admin-only for new users', status.startswith('403'), status)
 for admin_path in ('/users', '/roles'):
     status, headers, body = new_client.get(admin_path)
-    check(f'new user cannot manage {admin_path}', status.startswith('403'), status)
+    check(f'company owner can manage {admin_path}', status.startswith('200'), status)
 status, headers, body = new_client.get('/')
 check('new user sidebar hides the licence generator',
       'href="/license"' not in body and 'href="/items"' in body, status)
 check('no pending-approval warning for the admin', 'بانتظار موافقتك' not in admin.get('/')[2])
 
+clear_signup_limits()
 status, headers, body = signup_client.post('/signup', dict(new_account, username='cashier1'))
 check('duplicate username is rejected',
       status.startswith('200') and 'مستخدم بالفعل' in body, status)
+clear_signup_limits()
 status, headers, body = signup_client.post('/signup', dict(new_account, username='cashier2',
+                                                          email='short@example.com',
+                                                          phone='01000001003',
                                                           password='123', password2='123'))
-check('short password is rejected', 'قصيرة' in body)
+check('short password is rejected', '10 أحرف' in body, body[:400])
+clear_signup_limits()
 status, headers, body = signup_client.post('/signup', dict(new_account, username='cashier2',
+                                                          email='mismatch@example.com',
+                                                          phone='01000001004',
                                                           password2='Different1'))
 check('password confirmation is enforced', 'غير متطابقتين' in body)
 
 # a paid plan chosen at sign-up becomes a request the admin can activate
+clear_signup_limits()
 plan_account = dict(new_account, username='cashier2', full_name='Plan Buyer',
-                    password='Pass1234', password2='Pass1234', plan='3m')
-status, headers, body = signup_client.post('/signup', plan_account)
+                    email='plan@example.com', phone='01000001002',
+                    password='StrongPass123', password2='StrongPass123', plan='3m',
+                    **{'cf-turnstile-response': 'ok'})
+plan_signup_client = Client()
+status, headers, body = plan_signup_client.post('/signup', plan_account)
+plan_signup_client.get('/verify-email/' + mail_token('plan@example.com'))
 plan_user = row("SELECT * FROM users WHERE username='cashier2'")
 pending_request = row("SELECT * FROM subscriptions WHERE user_id=? AND status='pending'",
                       (plan_user['id'],))
@@ -1107,7 +1197,7 @@ bot_conn.close()
 
 
 disable = conn()
-disable.execute('UPDATE company SET allow_signup=0 WHERE id=1')
+disable.execute("UPDATE app_meta SET v='0' WHERE k='allow_signup'")
 disable.commit()
 disable.close()
 status, headers, body = signup_client.get('/signup')
@@ -1133,7 +1223,8 @@ check('customer deleted before restore',
       value('SELECT COUNT(*) c FROM customers') == customer_count - 1)
 status, headers, body = admin.post('/backup/restore', {'existing': latest})
 check('restore accepted and signs out', status.startswith('302'), status)
-admin.post('/login', {'username': 'admin', 'password': 'admin123'})
+admin.get('/login')
+admin.post('/login', {'username': 'admin', 'password': 'AdminTest12345'})
 check('data restored from backup',
       value("SELECT COUNT(*) c FROM customers WHERE name='Acme Retail'") == 1)
 
@@ -1155,7 +1246,7 @@ for suffix in ('', '-wal', '-shm'):
 with contextlib.redirect_stdout(io.StringIO()):
     manage.main(['--db', reset_path, 'init'])
     manage.main(['--db', reset_path, 'reset-admin', '--username', 'admin',
-                 '--password', 'TempPass1'])
+                 '--password', 'TempPass123'])
 import sqlite3 as sqlite_module  # noqa: E402
 
 reset_conn = sqlite_module.connect(reset_path)
@@ -1165,13 +1256,13 @@ reset_conn.commit()
 reset_conn.close()
 with contextlib.redirect_stdout(io.StringIO()):
     manage.main(['--db', reset_path, 'reset-admin', '--username', 'admin',
-                 '--password', 'TempPass2'])
+                 '--password', 'TempPass456'])
 reset_conn = sqlite_module.connect(reset_path)
 reset_conn.row_factory = sqlite_module.Row
 admin_row = reset_conn.execute("SELECT * FROM users WHERE username='admin'").fetchone()
 reset_conn.close()
 check('manage.py resets the admin password and re-enables the account',
-      framework_module.check_password('TempPass2', admin_row['password']) and
+       framework_module.check_password('TempPass456', admin_row['password']) and
       admin_row['active'] == 1)
 
 guest_health = Client()

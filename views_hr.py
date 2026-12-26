@@ -3,6 +3,7 @@
 import datetime
 import time
 
+import accounting
 import core
 from core import T, audit, export_rows, flash, guard, one, q, render, scalar, today, x
 from db import ex
@@ -72,6 +73,7 @@ def payroll(req):
             ex(req.db, 'UPDATE advances SET deducted=1 WHERE employee_id=? AND deducted=0',
                (employee['id'],))
         audit(req, 'create', 'payroll_runs', run_id, month)
+        accounting.post_payroll(req.db, run_id)
         flash(req, T(req, 'payroll_done'), 'success')
         return redirect(url_for('payroll_view', rid=run_id), req)
     employees = _employee_rows(req, month)

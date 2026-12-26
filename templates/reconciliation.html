@@ -1,0 +1,25 @@
+{% extends 'base.html' %}
+{% block content %}
+<div class="card">
+  <div class="card-head"><span class="card-title">{{ t('ledger_reconciliation') }}</span></div>
+  <div class="table-wrap">
+    <table class="table">
+      <thead><tr><th>{{ t('account') }}</th><th>{{ t('account_code') }}</th>
+        <th class="num">{{ t('ledger') }}</th><th class="num">{{ t('operational') }}</th>
+        <th class="num">{{ t('difference') }}</th></tr></thead>
+      <tbody>
+        {% for row in rows %}
+        <tr>
+          <td>{{ t(row.name) }}</td>
+          <td class="mono-sm">{{ row.code }}</td>
+          <td class="num">{{ row.ledger|money }}</td>
+          <td class="num">{{ row.operational|money }}</td>
+          <td class="num strong" style="color:{{ 'var(--ok)' if row.difference > -0.01 and row.difference < 0.01 else 'var(--danger)' }}">{{ row.difference|money }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <div class="card-body tiny muted">{{ t('ledger_reconciliation_hint') }}</div>
+</div>
+{% endblock %}

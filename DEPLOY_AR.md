@@ -12,14 +12,17 @@
 
 ## ٠. قبل أن تفتح النظام لأي شخص
 
-1. **مفتاح الجلسات** `SANADEX_SECRET` — أنشئه بأمر:
+1. **سرّان مستقلان**: `SANADEX_SECRET` و`SANADEX_LICENSE_SECRET` — أنشئ كل واحد بأمر:
    ```bash
    python -c "import secrets; print(secrets.token_urlsafe(48))"
    ```
-2. **غيّر كلمة مرور المدير** من شاشة المستخدمين — لا تترك `admin123`.
-3. **شغّل النسخ الاحتياطي التلقائي** واربط Google Drive من شاشة النسخ الاحتياطي.
-4. **استخدم HTTPS** إذا كان النظام متاحاً على الإنترنت.
-5. **قاعدة البيانات على قرص محلي** (SQLite + WAL لا يعمل بشكل آمن على مجلد مشترك/OneDrive).
+   التطبيق في وضع الإنتاج (`run_prod.py`) يرفض العمل بدونهما.
+2. **عيّن أو بدّل كلمة مرور المدير** عبر `SANADEX_ADMIN_PASSWORD` (10 أحرف على الأقل، حرف ورقم، وليست شائعة) أو `python manage.py reset-admin`. كلمة `admin123` القديمة مرفوضة عند الدخول. احذف `ADMIN_PASSWORD.txt` من السيرفر بعد أول تشغيل.
+3. **استخدم HTTPS** واضبط `SANADEX_FORCE_HTTPS=1` و`SANADEX_TRUST_PROXY=1`.
+4. **اضبط `SANADEX_PUBLIC_URL`** على رابط HTTPS النهائي (روابط التفعيل والاستعادة).
+5. **اضبط SMTP وCloudflare Turnstile** واختيارياً Twilio SMS. قبل ذلك يبقى التسجيل الذاتي مغلقاً. راجع [`SECURITY.md`](SECURITY.md).
+6. **شغّل النسخ الاحتياطي التلقائي** واربط Google Drive.
+7. **قاعدة البيانات على قرص محلي** (SQLite + WAL لا يعمل بشكل آمن على مجلد مشترك/OneDrive).
 
 المتغيرات (كلها اختيارية، والقيم الافتراضية بين الأقواس):
 
@@ -27,6 +30,13 @@
 | --- | --- |
 | `SANADEX_SECRET` | مفتاح توقيع الجلسات — **ضعه في الإنتاج** |
 | `SANADEX_LICENSE_SECRET` | يوقّع مفاتيح الترخيص — احتفظ به خاصاً |
+| `SANADEX_FORCE_HTTPS` | `1` خلف وكيل HTTPS |
+| `SANADEX_TRUST_PROXY` | `1` فقط خلف وكيل موثوق يعيد كتابة الترويسات |
+| `SANADEX_PUBLIC_URL` | رابط التطبيق العام HTTPS |
+| `SANADEX_SMTP_*` | إرسال رسائل التفعيل وإعادة التعيين |
+| `SANADEX_TURNSTILE_*` | حماية التسجيل من الروبوتات |
+| `SANADEX_TWILIO_*` | كود تحقق الهاتف (اختياري) |
+| `SANADEX_SESSION_DAYS` / `SANADEX_SESSION_IDLE_HOURS` | مدة الجلسة [`7` / `12`] |
 | `SANADEX_DB_PATH` | ملف SQLite [`sanadex.db` بجانب `app.py`] |
 | `SANADEX_BACKUP_DIR` | مجلد النسخ [`backups/`] |
 | `SANADEX_UPLOAD_DIR` | مجلد الشعارات والمرفقات [`uploads/`] |

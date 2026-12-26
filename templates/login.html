@@ -42,6 +42,16 @@
           <div class="flash {{ flash.cat }}" style="margin-bottom:12px">{{ flash.msg }}</div>
           {% endfor %}
           <form method="post" action="{{ url_for('login') }}" data-busy="off" autocomplete="off">
+            {% if two_factor %}
+            <input type="hidden" name="stage" value="2fa">
+            <input type="hidden" name="username" value="{{ pending_username }}">
+            <div class="flash info" style="margin-bottom:12px">{{ t('totp_login_hint') }}</div>
+            <div class="field" style="margin-bottom:16px">
+              <label class="label" for="totp_code">{{ t('totp_code') }}</label>
+              <input class="input mono" id="totp_code" name="totp_code" inputmode="numeric"
+                     autocomplete="one-time-code" autofocus required>
+            </div>
+            {% else %}
             <div class="field" style="margin-bottom:12px">
               <label class="label" for="username">{{ t('username') }}</label>
               <input class="input" id="username" name="username" autocomplete="username" autofocus required>
@@ -55,16 +65,23 @@
                         aria-label="{{ t('show_password') }}" title="{{ t('show_password') }}">
                   <svg class="ic" aria-hidden="true"><use href="#i-eye"></use></svg>
                 </button>
+                </div>
               </div>
-            </div>
+            <p class="tiny" style="text-align:right;margin:0 0 14px">
+              <a href="{{ url_for('forgot_password') }}">{{ t('forgot_password') }}</a>
+            </p>
+            {% endif %}
             <button class="btn btn-primary btn-block btn-lg" type="submit">{{ t('login') }}</button>
           </form>
-          {% if company.allow_signup %}
+          {% if signup_allowed %}
           <p class="tiny" style="margin:16px 0 0;text-align:center">
             {{ t('no_account') }}
             <a href="{{ url_for('signup') }}" style="font-weight:700">{{ t('create_account') }}</a>
           </p>
           {% endif %}
+          <p class="tiny" style="margin:8px 0 0;text-align:center">
+            <a href="{{ url_for('resend_verification') }}">{{ t('resend_verification') }}</a>
+          </p>
         </div>
       </div>
       <p class="tiny muted" style="text-align:center;margin-top:14px">Sanadex.wanis.online</p>

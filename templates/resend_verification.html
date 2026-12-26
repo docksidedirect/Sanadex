@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="{{ lang }}" dir="{{ dir }}" data-theme="{{ theme }}" data-accent="{{ company.accent or 'clay' }}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{ t('resend_verification') }} · Sanadex.wanis.online</title>
+<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/static/app.css?v=4">
+</head>
+<body>
+<div class="auth">
+  <main class="auth-main">
+    <div class="auth-card">
+      <div class="card">
+        <div class="card-body">
+          <h2>{{ t('resend_verification') }}</h2>
+          <p class="sub">{{ t('resend_verification_hint') }}</p>
+          {% if error %}<div class="flash danger" style="margin-bottom:12px">{{ error }}</div>{% endif %}
+          <form method="post" action="{{ url_for('resend_verification') }}">
+            <div class="field" style="margin-bottom:16px">
+              <label class="label" for="email">{{ t('email') }}</label>
+              <input class="input" id="email" name="email" type="email" dir="ltr"
+                     autocomplete="email" required>
+            </div>
+            <button class="btn btn-primary btn-block btn-lg" type="submit">{{ t('send_verification') }}</button>
+          </form>
+          <p class="tiny" style="margin:16px 0 0;text-align:center">
+            <a href="{{ url_for('login') }}">{{ t('back_to_login') }}</a>
+          </p>
+        </div>
+      </div>
+    </div>
+  </main>
+</div>
+</body>
+</html>

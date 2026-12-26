@@ -20,20 +20,30 @@ import sys
 BASE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, BASE)
 
+import envfile  # noqa: E402
+envfile.load(os.path.join(BASE, '.env'))
+
 import db  # noqa: E402
 import app as app_module  # noqa: E402
 import telegram_bot  # noqa: E402
 
 
 def main():
+    if not os.environ.get('SANADEX_SECRET'):
+        raise SystemExit('SANADEX_SECRET is required in production. '
+                         'Generate one with: python -c "import secrets; print(secrets.token_urlsafe(48))"')
+    if not os.environ.get('SANADEX_LICENSE_SECRET'):
+        raise SystemExit('SANADEX_LICENSE_SECRET is required in production. '
+                         'Generate one with: python -c "import secrets; print(secrets.token_urlsafe(48))"')
+    if not os.environ.get('SANADEX_PUBLIC_URL'):
+        print('WARNING: SANADEX_PUBLIC_URL is not set; self sign-up stays closed until it is.')
+    if str(os.environ.get('SANADEX_FORCE_HTTPS') or '').lower() not in ('1', 'true', 'yes', 'on'):
+        print('WARNING: SANADEX_FORCE_HTTPS=1 is recommended behind a TLS proxy.')
     db.init_db()
     telegram_bot.start()
     host = os.environ.get('HOST', '0.0.0.0')
     port = int(os.environ.get('PORT', '8000'))
     threads = int(os.environ.get('WEB_THREADS', '8'))
-    if not os.environ.get('SANADEX_SECRET'):
-        print('WARNING: SANADEX_SECRET is not set — sessions use the built-in key.')
-        print('         Set it before exposing the app to a network.')
     engine = 'Microsoft SQL Server' if db.DIALECT == 'mssql' else 'SQLite'
     print(f'Sanadex.wanis.online — {engine}')
     print(f'  database: {db.DB_PATH}')
@@ -42,7 +52,7 @@ def main():
         from waitress import serve
         print(f'Serving with waitress ({threads} threads)')
         serve(app_module.application, host=host, port=port, threads=threads,
-              ident='Sanadex', clear_untrusted_proxy_headers=True,
+              ident='HTTPServer', clear_untrusted_proxy_headers=True,
               max_request_body_size=64 * 1024 * 1024)
     except ImportError:
         print('waitress is not installed — using the threaded stdlib server instead.')

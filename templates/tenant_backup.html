@@ -1,0 +1,21 @@
+{% extends 'base.html' %}
+{% block content %}
+<div class="grid grid-side">
+  <div class="stack">
+    <div class="card">
+      <div class="card-head"><span class="card-title">{{ t('tenant_backup') }}</span></div>
+      <div class="card-body">
+        <p class="sub">{{ t('tenant_backup_hint') }}</p>
+        <form method="post" action="{{ url_for('backup_export') }}">
+          <button class="btn btn-primary" type="submit">{{ icon('download')|safe }} {{ t('download_tenant_backup') }}</button>
+        </form>
+        <div class="flash info" style="margin-top:14px">{{ t('tenant_backup_scope') }}</div>
+      </div>
+    </div>
+  </div>
+  <div class="stack"><div class="card"><div class="card-body">
+    <div class="section-label">{{ t('security') }}</div>
+    <p class="tiny muted">{{ t('tenant_backup_security_note') }}</p>
+  </div></div></div>
+</div>
+{% endblock %}

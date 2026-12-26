@@ -7,6 +7,51 @@
 {% block content %}
 <div class="card" style="margin-bottom:16px">
   <div class="card-head">
+    <span class="card-title">{{ t('signup_gate') }}</span>
+    <div class="card-actions">
+      <span class="badge {{ 'b-ok' if allow_signup else 'b-danger' }}">
+        {{ t('enabled') if allow_signup else t('disabled') }}</span>
+    </div>
+  </div>
+  <div class="card-body">
+    <p class="tiny muted" style="margin-top:0">{{ t('signup_gate_hint') }}</p>
+    <div class="row" style="gap:8px;margin-bottom:10px">
+      <span class="badge {{ 'b-ok' if signup_mail_ready else 'b-danger' }}">SMTP: {{ t('ready') if signup_mail_ready else t('not_configured') }}</span>
+      <span class="badge {{ 'b-ok' if signup_captcha_ready else 'b-danger' }}">Turnstile: {{ t('ready') if signup_captcha_ready else t('not_configured') }}</span>
+    </div>
+    <form method="post" action="{{ url_for('license_signup') }}" class="row">
+      <label class="check"><input type="checkbox" name="allow_signup" value="1" {{ 'checked' if allow_signup }}>
+        <span>{{ t('settings_signup') }}</span></label>
+      <button class="btn btn-primary" type="submit">{{ t('save') }}</button>
+    </form>
+  </div>
+</div>
+<div class="card" style="margin-bottom:16px">
+  <div class="card-head"><span class="card-title">{{ t('create_tenant') }}</span></div>
+  <div class="card-body">
+    <p class="tiny muted" style="margin-top:0">{{ t('create_tenant_hint') }}</p>
+    <form method="post" action="{{ url_for('license_tenant') }}" class="form-grid">
+      <div class="span-4 field"><label class="label" for="tenant_company">{{ t('company_name') }}</label>
+        <input class="input" id="tenant_company" name="company_name" required></div>
+      <div class="span-4 field"><label class="label" for="tenant_name">{{ t('full_name') }}</label>
+        <input class="input" id="tenant_name" name="full_name" required></div>
+      <div class="span-4 field"><label class="label" for="tenant_username">{{ t('username') }}</label>
+        <input class="input" id="tenant_username" name="username" required></div>
+      <div class="span-4 field"><label class="label" for="tenant_email">{{ t('email') }}</label>
+        <input class="input" id="tenant_email" name="email" type="email" required></div>
+      <div class="span-4 field"><label class="label" for="tenant_phone">{{ t('phone') }}</label>
+        <input class="input" id="tenant_phone" name="phone" required></div>
+      <div class="span-4 field"><label class="label" for="tenant_password">{{ t('password') }}</label>
+        <input class="input" id="tenant_password" name="password" type="password" minlength="10"
+               autocomplete="new-password" required></div>
+      <div class="span-12 row">
+        <button class="btn btn-primary" type="submit">{{ t('create_tenant') }}</button>
+      </div>
+    </form>
+  </div>
+</div>
+<div class="card" style="margin-bottom:16px">
+  <div class="card-head">
     <span class="card-title">{{ t('quick_license') }}</span>
     <div class="card-actions"><span class="badge b-warn">{{ trial_users|length }}</span></div>
   </div>
@@ -346,6 +391,7 @@
             {% if row.licence.state == 'licensed' %}<span class="badge b-ok">{{ t('license_user_licensed') }}</span>
             {% elif row.licence.state == 'trial' %}<span class="badge b-warn">{{ t('license_user_trial') }}</span>
             {% else %}<span class="badge b-danger">{{ t('license_trial_expired') }}</span>{% endif %}
+            {% if not row.active %}<span class="badge b-danger">{{ t('disabled') }}</span>{% endif %}
           </td>
           <td class="act">
             {% if (row.licence.plan == 'trial' or row.licence.scope == 'subscription') and row.licence.plan != 'lifetime' %}
@@ -379,10 +425,66 @@
               <button class="btn btn-sm btn-ok" type="submit">{{ t('license_grant') }}</button>
             </form>
             {% endif %}
+            {% if not row.phone_verified and row.phone %}
+            <form class="inline-form" method="post" action="{{ url_for('license_user_action') }}">
+              <input type="hidden" name="uid" value="{{ row.id }}">
+              <input type="hidden" name="action" value="verify_phone">
+              <button class="btn btn-sm btn-ghost" type="submit">{{ t('mark_phone_verified') }}</button>
+            </form>
+            {% endif %}
+            {% if row.totp_enabled %}
+            <form class="inline-form" method="post" action="{{ url_for('license_user_action') }}">
+              <input type="hidden" name="uid" value="{{ row.id }}">
+              <input type="hidden" name="action" value="reset_2fa">
+              <button class="btn btn-sm btn-ghost" type="submit">{{ t('reset_two_factor') }}</button>
+            </form>
+            {% endif %}
+            <form class="inline-form" method="post" action="{{ url_for('license_user_action') }}"
+                  data-confirm="{{ t('delete_account_confirm', name=row.username) }}">
+              <input type="hidden" name="uid" value="{{ row.id }}">
+              <input type="hidden" name="action" value="delete">
+              <input type="hidden" name="confirm" value="1">
+              <button class="btn btn-sm btn-danger" type="submit">{{ t('delete_account') }}</button>
+            </form>
           </td>
         </tr>
         {% else %}
         <tr><td colspan="6" class="muted tiny">{{ t('license_no_users') }}</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<div class="card" style="margin-top:16px">
+  <div class="card-head">
+    <span class="card-title">{{ t('platform_admins') }}</span>
+    <div class="card-actions"><span class="badge b-neutral">{{ admins|length }}</span></div>
+  </div>
+  <div class="table-wrap">
+    <table class="table table-sm">
+      <thead><tr><th>{{ t('user') }}</th><th>{{ t('email') }}</th>
+        <th>{{ t('status') }}</th><th class="act">{{ t('actions') }}</th></tr></thead>
+      <tbody>
+        {% for row in admins %}
+        <tr>
+          <td>{{ row.full_name or row.username }}<div class="tiny muted">@{{ row.username }}</div></td>
+          <td class="mono-sm">{{ row.email or '—' }}</td>
+          <td><span class="badge {{ 'b-ok' if row.active else 'b-danger' }}">{{ t('active') if row.active else t('disabled') }}</span></td>
+          <td class="act">
+            {% if row.id != user.id and admins|length > 1 %}
+            <form class="inline-form" method="post" action="{{ url_for('license_user_action') }}"
+                  data-confirm="{{ t('delete_account_confirm', name=row.username) }}">
+              <input type="hidden" name="uid" value="{{ row.id }}">
+              <input type="hidden" name="action" value="delete">
+              <input type="hidden" name="confirm" value="1">
+              <button class="btn btn-sm btn-danger" type="submit">{{ t('delete_account') }}</button>
+            </form>
+            {% else %}
+            <span class="tiny muted">{{ t('protected') }}</span>
+            {% endif %}
+          </td>
+        </tr>
         {% endfor %}
       </tbody>
     </table>

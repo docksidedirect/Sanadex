@@ -51,6 +51,11 @@
   /* ---------------------------------------------------------- autosubmit */
   doc.addEventListener('change', function (event) {
     var el = event.target;
+    if (el.matches('[data-check-all]')) {
+      var group = doc.querySelectorAll(el.getAttribute('data-check-all'));
+      group.forEach(function (box) { box.checked = el.checked; });
+      return;
+    }
     if (el.matches('[data-autosubmit]')) {
       var form = el.form;
       if (form) form.submit();

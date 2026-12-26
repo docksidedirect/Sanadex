@@ -9,10 +9,12 @@ import datetime
 import os
 import time
 
+import accounting
 import barcode as barcode_lib
 import db
 import i18n
 import license as license_lib
+import security
 import xlsx
 from db import connect, ex, one, q, scalar, today, x
 from framework import (APP_NAME, Request, Response, file_response, forbidden,
@@ -178,6 +180,7 @@ NAV = [
         ('balance_sheet', 'balance_sheet', 'file-text', 'p_acc'),
         ('cash_flow', 'cash_flow', 'wallet', 'p_acc'),
         ('equity_statement', 'equity_statement', 'layers', 'p_acc'),
+        ('reconciliation', 'ledger_reconciliation', 'check', 'p_acc'),
     ]),
     ('installments', 'nav.installments', 'calendar', [
         ('installments', 'installment_plans', 'calendar', 'p_inst'),
@@ -199,11 +202,11 @@ NAV = [
     ('admin', 'nav.admin', 'settings', [
         ('users', 'users', 'users', 'admin'),
         ('roles', 'roles', 'shield', 'admin'),
-        ('license', 'license', 'key', 'admin'),
-        ('settings', 'settings', 'settings', 'p_settings'),
+        ('license', 'license', 'key', 'platform'),
+        ('settings', 'settings', 'settings', 'admin'),
         ('backup_restore', 'backup', 'database', 'admin'),
         ('audit', 'audit_log', 'list', 'admin'),
-        ('system_info', 'system_info', 'info', 'admin'),
+        ('system_info', 'system_info', 'info', 'platform'),
     ]),
 ]
 
@@ -222,6 +225,8 @@ def can(req, perm=None):
     if not perm:
         return True
     if perm == 'admin':
+        return bool(permissions(req).get('is_owner'))
+    if perm == 'platform':
         return False
     return bool(permissions(req).get(perm))
 
@@ -231,8 +236,11 @@ def build_nav(req):
     for key, label_key, icon_name, items in NAV:
         allowed = []
         for route_name, label, ic, perm in items:
-            if perm == 'admin':
+            if perm == 'platform':
                 if not (req.user or {}).get('is_admin'):
+                    continue
+            elif perm == 'admin':
+                if not can(req, 'admin'):
                     continue
             elif not can(req, perm):
                 continue
@@ -299,6 +307,16 @@ def guard(req, perm=None):
     return None
 
 
+def require_phone(req):
+    """Operational writes wait for one verified phone per tenant."""
+    if (req.user or {}).get('is_admin'):
+        return None
+    if (req.company or {}).get('phone_verified'):
+        return None
+    flash(req, T(req, 'phone_verification_required'), 'danger')
+    return redirect(url_for('phone_verify'), req)
+
+
 def json_ok(payload=None):
     data = {'ok': True}
     data.update(payload or {})
@@ -315,11 +333,13 @@ def json_error(message, code='400 Bad Request'):
 def audit(req, action, entity, entity_id=0, detail=''):
     try:
         user = req.user or {}
-        ex(req.db, 'INSERT INTO audit_log(ts,user_id,username,action,entity,entity_id,detail,ip) '
-                   'VALUES(?,?,?,?,?,?,?,?)',
-           (time.time(), user.get('id') or 0, user.get('username') or '',
-            action, entity, int(entity_id or 0), (detail or '')[:240],
-            (req.environ.get('REMOTE_ADDR') or '')[:60]))
+        req.audit_count = getattr(req, 'audit_count', 0) + 1
+        company_id = int(user.get('company_id') or (req.company or {}).get('id') or 0)
+        ex(req.db, 'INSERT INTO audit_log(company_id,ts,user_id,username,action,entity,entity_id,'
+                   'detail,ip) VALUES(?,?,?,?,?,?,?,?,?)',
+           (company_id, time.time(), user.get('id') or 0, user.get('username') or '',
+             action, entity, int(entity_id or 0), (detail or '')[:240],
+             (security.client_ip(req) or '')[:60]))
     except Exception:
         pass
 
@@ -377,11 +397,13 @@ def stock_of(conn, item_id, store_id=None):
 
 
 def movement(conn, item_id, unit_id, store_id, qty, ref_type, ref_id, note='', mdate=None, user_id=0):
-    conn.execute('INSERT INTO stock_movements(item_id,unit_id,store_id,qty,ref_type,ref_id,'
-                 'mdate,note,user_id) VALUES(?,?,?,?,?,?,?,?,?)',
-                 (item_id, unit_id, store_id, qty, ref_type, ref_id,
-                  mdate or today(), note or '', user_id or 0))
+    cur = conn.execute('INSERT INTO stock_movements(item_id,unit_id,store_id,qty,ref_type,ref_id,'
+                       'mdate,note,user_id) VALUES(?,?,?,?,?,?,?,?,?)',
+                       (item_id, unit_id, store_id, qty, ref_type, ref_id,
+                        mdate or today(), note or '', user_id or 0))
     conn.commit()
+    if ref_type in ('opening', 'adjust'):
+        accounting.post_stock_movement(conn, cur.lastrowid)
 
 
 def add_batch(conn, item_id, store_id, qty, expiry_date='', batch_no=''):

@@ -8,9 +8,11 @@ Document screens with real business logic live in the other view modules.
 import os
 import time
 
+import accounting
 import core
 import db
 import i18n
+import security
 import xlsx
 from core import (audit, base_qty, can, export_rows, flash, guard, money, next_number,
                   num, party_delta, q, render, one, today, x, T)
@@ -198,11 +200,19 @@ class Crud:
             elif ftype == 'password':
                 value = req.f(name)
                 if value:
+                    problem = security.password_problem(
+                        value, data.get('username', '') or (row or {}).get('username', ''),
+                        data.get('email', '') or (row or {}).get('email', ''))
+                    if problem:
+                        errors.append(T(req, problem))
+                        continue
                     data[name] = hash_password(value)
+                    data['must_change_password'] = 1
+                    data['password_changed_at'] = time.time()
                 elif row:
                     data[name] = row.get(name, '')
                 else:
-                    data[name] = hash_password('123456')
+                    errors.append(T(req, 'required_field') + ': ' + T(req, 'password'))
             elif ftype == 'file':
                 stored = read_upload(req.files.get(name), db.UPLOAD_DIR, f'{self.table}')
                 if stored:
@@ -352,14 +362,18 @@ def damage_saved(req, rid, data):
     row = one(req.db, 'SELECT * FROM damages WHERE id=?', (rid,))
     if row:
         _movement(req, row)
+        accounting.post_damage(req.db, rid)
 
 
 def damage_deleted(req, row):
+    accounting.reverse_source(req.db, 'damage', row['id'], None, 'Damage reversal',
+                              (req.user or {}).get('id', 0))
     ex(req.db, "DELETE FROM stock_movements WHERE ref_type='damage' AND ref_id=?", (row['id'],))
 
 
 def withdrawal_saved(req, rid, data):
     core.treasury_delta(req.db, data['treasury_id'], -core.safe_float(data.get('amount')))
+    accounting.post_withdrawal(req.db, rid)
 
 
 def withdrawal_edited(req, rid, data):
@@ -368,6 +382,8 @@ def withdrawal_edited(req, rid, data):
 
 def withdrawal_deleted(req, row):
     core.treasury_delta(req.db, row['treasury_id'], core.safe_float(row['amount']))
+    accounting.reverse_source(req.db, 'withdrawal', row['id'], None, 'Withdrawal reversal',
+                              (req.user or {}).get('id', 0))
 
 
 def credit_note_sign(party_type, ctype):
@@ -378,11 +394,14 @@ def credit_note_sign(party_type, ctype):
 def credit_note_saved(req, rid, data):
     core.party_delta(req.db, data['party_type'], data['party_id'],
                      credit_note_sign(data['party_type'], data['ctype']) * core.safe_float(data['amount']))
+    accounting.post_credit_note(req.db, rid)
 
 
 def credit_note_deleted(req, row):
     core.party_delta(req.db, row['party_type'], row['party_id'],
                      -credit_note_sign(row['party_type'], row['ctype']) * core.safe_float(row['amount']))
+    accounting.reverse_source(req.db, 'credit_note', row['id'], None, 'Credit note reversal',
+                              (req.user or {}).get('id', 0))
 
 
 def transfer_saved(req, rid, data):
@@ -399,9 +418,13 @@ def transfer_deleted(req, row):
 
 def withdrawal_before_update(req, row):
     core.treasury_delta(req.db, row['treasury_id'], core.safe_float(row['amount']))
+    accounting.reverse_source(req.db, 'withdrawal', row['id'], None, 'Withdrawal reversal',
+                              (req.user or {}).get('id', 0))
 
 
 def damage_before_update(req, row):
+    accounting.reverse_source(req.db, 'damage', row['id'], None, 'Damage reversal',
+                              (req.user or {}).get('id', 0))
     ex(req.db, "DELETE FROM stock_movements WHERE ref_type='damage' AND ref_id=?", (row['id'],))
 
 
@@ -435,15 +458,23 @@ def deny_admin_user_delete(req, row):
 
 
 def users_before_save(req, data, row):
-    """New accounts start their 14-day trial at creation, not at first login."""
+    """Owner/admin-created staff are company users, never platform admins."""
+    data['email_norm'] = security.normalise_email(data.get('email', ''))
+    data['phone_norm'] = security.normalise_phone(data.get('phone', ''))
     if row:
         return
     now = time.time()
     data['created_at'] = now
-    if not data.get('is_admin'):
-        data['trial_started'] = now
-        if not data.get('role_id'):
-            data['role_id'] = db.default_role_id(req.db)
+    data['is_admin'] = 0
+    data['trial_started'] = 0
+    data['email_verified'] = 1
+    data['phone_verified'] = 0
+    data['legacy_shared'] = 0
+    if data.get('email') and not data.get('email_norm'):
+        data['email_norm'] = ''
+    if not data.get('role_id') or not one(
+            req.db, 'SELECT id FROM roles WHERE id=?', (data.get('role_id'),)):
+        data['role_id'] = db.default_role_id(req.db)
 
 
 def deny_system_role_delete(req, row):
@@ -841,7 +872,6 @@ Crud('users', 'users', 'users', [
     F(name='store_id', label='assigned_store', type='select',
       options=lambda req: sel(req, 'SELECT id,name FROM stores ORDER BY name')),
     F(name='lang', label='language', type='select', options=[('', 'select'), ('ar', 'arabic'), ('en', 'english')]),
-    F(name='is_admin', label='is_admin', type='checkbox'),
     F(name='active', label='active', type='checkbox', default=1),
     F(name='notes', label='notes', type='textarea')],
     [L('username', 'username'), L('full_name', 'full_name'), L('phone', 'phone'),

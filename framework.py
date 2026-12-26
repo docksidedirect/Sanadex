@@ -11,14 +11,17 @@ import json
 import mimetypes
 import os
 import re
+import secrets
 import time
 import traceback
 import urllib.parse
 
 APP_NAME = 'Sanadex.wanis.online'
-SECRET = os.environ.get('SANADEX_SECRET', 'sanadex-wanis-online-cookie-key')
+SECRET = os.environ.get('SANADEX_SECRET') or secrets.token_urlsafe(48)
+SECRET_IS_RANDOM = not bool(os.environ.get('SANADEX_SECRET'))
 COOKIE = 'sanadex_session'
-SESSION_COOKIE_MAX_AGE = 60 * 60 * 24 * 14
+DEVICE_COOKIE = 'sanadex_device'
+SESSION_COOKIE_MAX_AGE = int(os.environ.get('SANADEX_SESSION_DAYS', '7')) * 60 * 60 * 24
 
 
 # --------------------------------------------------------------------------- #
@@ -92,6 +95,8 @@ class Request:
         except Exception:
             pass
         self.session = self._load_session()
+        self.device_id = self._load_device()
+        self.pending_device_cookie = None
         self.user = None
         self.db = None
         self.lang = 'ar'
@@ -212,6 +217,26 @@ class Request:
                 f'{COOKIE}={data}.{sign(data)}; Path=/; HttpOnly; SameSite=Lax{secure}; '
                 f'Max-Age={SESSION_COOKIE_MAX_AGE}')
 
+    def _load_device(self):
+        raw = self.cookies.get(DEVICE_COOKIE)
+        if not raw or '.' not in raw:
+            return ''
+        value, sig = raw.rsplit('.', 1)
+        if not hmac.compare_digest(sign('device:' + value), sig):
+            return ''
+        try:
+            decoded = b64d(value).decode()
+        except Exception:
+            return ''
+        return decoded if re.match(r'^[A-Za-z0-9_-]{16,80}$', decoded) else ''
+
+    def ensure_device_id(self):
+        if not self.device_id:
+            self.device_id = secrets.token_urlsafe(24)
+            value = b64e(self.device_id.encode())
+            self.pending_device_cookie = (value, sign('device:' + value))
+        return self.device_id
+
 
 # --------------------------------------------------------------------------- #
 # response
@@ -227,6 +252,13 @@ class Response:
     def set_cookie_header(self, req):
         self.headers = [x for x in self.headers if x[0].lower() != 'set-cookie']
         self.headers.append(req.session_cookie())
+        if getattr(req, 'pending_device_cookie', None):
+            value, sig = req.pending_device_cookie
+            secure = '; Secure' if req.is_https() else ''
+            self.headers.append((
+                'Set-Cookie',
+                f'{DEVICE_COOKIE}={value}.{sig}; Path=/; HttpOnly; SameSite=Lax{secure}; '
+                f'Max-Age={60 * 60 * 24 * 400}'))
         return self
 
 

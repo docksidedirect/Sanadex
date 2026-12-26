@@ -1,5 +1,9 @@
 .git
 .gitignore
+.env
+.env.*
+ADMIN_PASSWORD.txt
+mail-outbox
 __pycache__
 *.pyc
 *.db

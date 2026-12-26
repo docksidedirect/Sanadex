@@ -15,13 +15,14 @@ import hmac
 import json
 import os
 import platform
+import secrets
 import socket
 import time
 import uuid
 
 PREFIX = 'SNDX'
-PRODUCT_SECRET = os.environ.get('SANADEX_LICENSE_SECRET',
-                                'sanadex-wanis-online-license-v1-change-me')
+PRODUCT_SECRET = os.environ.get('SANADEX_LICENSE_SECRET') or secrets.token_urlsafe(48)
+PRODUCT_SECRET_IS_RANDOM = not bool(os.environ.get('SANADEX_LICENSE_SECRET'))
 EDITIONS = ('trial', 'standard', 'pro', 'enterprise')
 TRIAL_DAYS = 14
 SIGNATURE_BYTES = 12
@@ -285,6 +286,48 @@ def active_subscription(conn, user_id):
     return data
 
 
+def company_id_of(user):
+    return int((user or {}).get('company_id') or 0)
+
+
+def _company_row(conn, company_id):
+    """Fetch a company under both global and tenant-scoped connections.
+
+    Tenant views expose the active company as id=1 for backwards compatibility,
+    so the real id lookup can legitimately fail there; fall back to that view.
+    """
+    row = conn.execute('SELECT * FROM company WHERE id=?', (int(company_id),)).fetchone()
+    if row:
+        return dict(row)
+    row = conn.execute('SELECT * FROM company WHERE id=1').fetchone()
+    return dict(row) if row else None
+
+
+def company_owner(conn, company_id):
+    company = _company_row(conn, company_id)
+    if not company:
+        return None, None
+    owner = conn.execute('SELECT * FROM users WHERE id=?',
+                         (int(company.get('owner_user_id') or 0),)).fetchone()
+    return company, (dict(owner) if owner else None)
+
+
+def company_subscription(conn, company_id):
+    """Any live paid subscription held by an account in this company."""
+    row = conn.execute(
+        "SELECT s.* FROM subscriptions s JOIN users u ON u.id=s.user_id "
+        "WHERE u.company_id=? AND s.status='active' "
+        "ORDER BY CASE WHEN s.expires=0 THEN 1 ELSE 0 END DESC, s.expires DESC, s.id DESC LIMIT 1",
+        (int(company_id),)).fetchone()
+    if not row:
+        return None
+    data = _row_to_subscription(row)
+    if data['days_left'] is not None and data['days_left'] <= 0 \
+            and float(data.get('expires') or 0) < time.time():
+        return None
+    return data
+
+
 def latest_subscription(conn, user_id):
     row = conn.execute('SELECT * FROM subscriptions WHERE user_id=? ORDER BY id DESC LIMIT 1',
                        (int(user_id),)).fetchone()
@@ -303,12 +346,16 @@ def request_subscription(conn, user_id, plan_key, created_by=''):
     if not info:
         return None
     now = time.time()
+    company_id = 0
+    user = conn.execute('SELECT company_id FROM users WHERE id=?', (int(user_id),)).fetchone()
+    if user:
+        company_id = int(dict(user).get('company_id') or 0)
     conn.execute("UPDATE subscriptions SET status='cancelled' "
                  "WHERE user_id=? AND status='pending'", (int(user_id),))
     conn.execute('INSERT INTO subscriptions(user_id,plan,price,days,starts,expires,status,'
-                 'created_at,created_by,note) VALUES(?,?,?,?,?,?,?,?,?,?)',
+                 'created_at,created_by,note,company_id) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
                  (int(user_id), info['key'], info['price'], info['days'], 0, 0, 'pending',
-                  now, created_by or '', ''))
+                  now, created_by or '', '', company_id))
     conn.commit()
     return latest_subscription(conn, user_id)
 
@@ -329,10 +376,14 @@ def activate_subscription(conn, user_id, plan_key, created_by=''):
         if expiry > start:
             start = expiry
     expires = 0 if info['days'] <= 0 else start + info['days'] * 86400
+    company_id = 0
+    user = conn.execute('SELECT company_id FROM users WHERE id=?', (int(user_id),)).fetchone()
+    if user:
+        company_id = int(dict(user).get('company_id') or 0)
     conn.execute('INSERT INTO subscriptions(user_id,plan,price,days,starts,expires,status,'
-                 'created_at,created_by,note) VALUES(?,?,?,?,?,?,?,?,?,?)',
+                 'created_at,created_by,note,company_id) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
                  (int(user_id), info['key'], info['price'], info['days'], start, expires,
-                  'active', now, created_by or '', ''))
+                  'active', now, created_by or '', '', company_id))
     conn.execute("UPDATE subscriptions SET status='approved' "
                  "WHERE user_id=? AND status='pending'", (int(user_id),))
     conn.commit()
@@ -402,7 +453,17 @@ def user_state(conn, user, company=None):
                       customer=user.get('full_name') or user.get('username') or '',
                       expires='', days_left=None, scope='user')
         return result
-    subscription = active_subscription(conn, user['id']) if user.get('id') else None
+    subscription = None
+    if user.get('company_id'):
+        company, owner = company_owner(conn, user['company_id'])
+        if owner and owner.get('licensed'):
+            result.update(state='licensed', edition='standard', seats=1,
+                          customer=owner.get('full_name') or owner.get('username') or '',
+                          expires='', days_left=None, scope='company')
+            return result
+        subscription = company_subscription(conn, user['company_id'])
+    else:
+        subscription = active_subscription(conn, user['id']) if user.get('id') else None
     if subscription:
         lifetime = subscription['days_left'] is None
         result.update(state='licensed', edition='standard', seats=1,
@@ -412,7 +473,7 @@ def user_state(conn, user, company=None):
                       plan=subscription['plan'], plan_label='plan_' + subscription['plan'],
                       price=subscription['price'],
                       account_expires='' if lifetime else subscription['expires_iso'],
-                      scope='subscription')
+                      scope='company' if user.get('company_id') else 'subscription')
         return result
     installation = state(conn, company)
     if installation.get('state') == 'licensed':
@@ -422,7 +483,19 @@ def user_state(conn, user, company=None):
                       machine=installation.get('machine', ''), key=installation.get('key', ''),
                       scope='installation')
         return result
-    started = float(user.get('trial_started') or 0)
+    started = 0.0
+    if user.get('company_id'):
+        company_row = _company_row(conn, int(user['company_id']))
+        if company_row:
+            company_data = dict(company_row)
+            started = float(company_data.get('trial_started') or 0)
+            if started <= 0:
+                earliest = conn.execute(
+                    'SELECT MIN(trial_started) v FROM users WHERE company_id=? AND is_admin=0',
+                    (int(user['company_id']),)).fetchone()
+                started = float(dict(earliest).get('v') or 0) if earliest else 0.0
+    if started <= 0:
+        started = float(user.get('trial_started') or 0)
     if started <= 0:
         days_left = TRIAL_DAYS
     else:
@@ -433,20 +506,39 @@ def user_state(conn, user, company=None):
                   customer=user.get('full_name') or user.get('username') or '', seats=1,
                   expires=_iso((started or time.time()) + TRIAL_DAYS * 86400),
                   days_left=days_left, trial_days_left=days_left,
-                  plan='trial', plan_label='plan_trial', scope='user')
+                  plan='trial', plan_label='plan_trial',
+                  scope='company' if user.get('company_id') else 'user')
     return result
 
 
 def start_trial(conn, user_id):
-    """Mark the first login of a user (idempotent)."""
+    """Mark the company trial once (idempotent), never per extra staff member."""
+    user = conn.execute('SELECT id,company_id FROM users WHERE id=?', (int(user_id),)).fetchone()
+    now = time.time()
+    if user:
+        data = dict(user)
+        cid = int(data.get('company_id') or 0)
+        if cid:
+            conn.execute(
+                'UPDATE company SET trial_started=?, trial_end=?, '
+                "status=CASE WHEN status='pending' THEN 'active' ELSE status END "
+                'WHERE id=? AND (trial_started IS NULL OR trial_started=0)',
+                (now, now + TRIAL_DAYS * 86400, cid))
     conn.execute('UPDATE users SET trial_started=? WHERE id=? AND (trial_started IS NULL OR trial_started=0)',
-                 (time.time(), user_id))
+                 (now, user_id))
     conn.commit()
 
 
 def reset_trial(conn, user_id):
     """Give a user a fresh TRIAL_DAYS window."""
-    conn.execute('UPDATE users SET trial_started=?, licensed=0 WHERE id=?', (time.time(), user_id))
+    now = time.time()
+    user = conn.execute('SELECT company_id FROM users WHERE id=?', (int(user_id),)).fetchone()
+    conn.execute('UPDATE users SET trial_started=?, licensed=0 WHERE id=?', (now, user_id))
+    if user:
+        cid = int(dict(user).get('company_id') or 0)
+        if cid:
+            conn.execute('UPDATE company SET trial_started=?, trial_end=?, status=? WHERE id=?',
+                         (now, now + TRIAL_DAYS * 86400, 'active', cid))
     conn.commit()
 
 
@@ -457,8 +549,9 @@ def set_user_licensed(conn, user_id, licensed=True):
 
 def user_trials(conn):
     """Every non-admin user with trial, plan and expiry information."""
-    rows = conn.execute("SELECT id, username, full_name, phone, email, trial_started, licensed, "
-                        "active FROM users WHERE is_admin=0 ORDER BY username").fetchall()
+    rows = conn.execute("SELECT id, username, full_name, phone, email, company_id, trial_started, "
+                        "licensed, active, phone_verified, totp_enabled, legacy_shared "
+                        "FROM users WHERE is_admin=0 ORDER BY username").fetchall()
     output = []
     for row in rows:
         user = dict(row)

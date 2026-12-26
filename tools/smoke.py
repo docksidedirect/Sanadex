@@ -15,8 +15,10 @@ for suffix in ('', '-wal', '-shm'):
         os.remove(TEST_DB + suffix)
     except OSError:
         pass
-os.environ.setdefault('SANADEX_ADMIN_PASSWORD', 'admin123')
+os.environ.setdefault('SANADEX_ADMIN_PASSWORD', 'AdminTest12345')
 os.environ.setdefault('SANADEX_FRESH', '1')
+os.environ.setdefault('SANADEX_SECRET', 'smoke-test-secret-not-production-12345')
+os.environ.setdefault('SANADEX_LICENSE_SECRET', 'smoke-test-license-not-production-12345')
 import db  # noqa: E402
 db.DB_PATH = TEST_DB
 _SMOKE_BACKUPS = os.path.join(BASE, 'smoke-backups')
@@ -56,7 +58,13 @@ def call(path, method='GET', data=None, cookie=''):
     return box['status'], box['headers'], payload.decode('utf-8', 'replace')
 
 
-status, headers, body = call('/login', 'POST', {'username': 'admin', 'password': 'admin123'})
+status, headers, body = call('/login')
+token_match = re.search(r'name="csrf_token" value="([^"]+)"', body)
+csrf = token_match.group(1) if token_match else ''
+cookie = headers.get('Set-Cookie', '').split(';')[0]
+status, headers, body = call('/login', 'POST', {'username': 'admin',
+                                                'password': 'AdminTest12345',
+                                                'csrf_token': csrf}, cookie)
 cookie = headers.get('Set-Cookie', '').split(';')[0]
 if not status.startswith('302'):
     print('LOGIN FAILED', status, body[:500])
@@ -74,11 +82,11 @@ skip = {'login', 'logout', 'set_lang', 'set_theme', 'backup_download', 'gdrive_c
         'item_import', 'barcode', 'transfer_new', 'voucher_new', 'journal_new',
         'license_download', 'license_generate', 'license_activate', 'license_revoke',
         'license_user_action', 'license_telegram', 'license_telegram_detect',
-        'license_telegram_test', 'signup'}
+        'license_telegram_test', 'signup', 'forgot_password', 'resend_verification'}
 
 problems = []
 for name, methods, regex, pattern, fn in app.router.routes:
-    if name in skip or 'POST' not in methods and 'GET' not in methods:
+    if name in skip or 'GET' not in methods:
         continue
     if '<' in pattern:
         continue

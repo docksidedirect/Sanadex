@@ -10,9 +10,6 @@
       <div class="card-actions"><span class="badge b-ok">{{ assets|money }}</span></div></div>
     <table class="table table-sm">
       <tbody>
-        <tr><td>{{ t('cash_balance') }}</td><td class="num">{{ snapshot.cash|money }}</td></tr>
-        <tr><td>{{ t('inventory_value') }}</td><td class="num">{{ snapshot.inventory|money }}</td></tr>
-        <tr><td>{{ t('receivables') }}</td><td class="num">{{ snapshot.receivables|money }}</td></tr>
         {% for row in groups.asset %}{% if row.balance %}
         <tr><td class="tiny">{{ row.code }} · {{ row.name }}</td><td class="num">{{ row.balance|money }}</td></tr>
         {% endif %}{% endfor %}
@@ -27,8 +24,6 @@
         <div class="card-actions"><span class="badge b-warn">{{ liabilities|money }}</span></div></div>
       <table class="table table-sm">
         <tbody>
-          <tr><td>{{ t('payables') }}</td><td class="num">{{ snapshot.payables|money }}</td></tr>
-          <tr><td>{{ t('tax_due') }}</td><td class="num">{{ snapshot.tax|money }}</td></tr>
           {% for row in groups.liability %}{% if row.balance %}
           <tr><td class="tiny">{{ row.code }} · {{ row.name }}</td><td class="num">{{ (-row.balance)|money }}</td></tr>
           {% endif %}{% endfor %}
@@ -42,7 +37,9 @@
         <div class="card-actions"><span class="badge b-info">{{ (equity_ledger + retained)|money }}</span></div></div>
       <table class="table table-sm">
         <tbody>
-          <tr><td>{{ t('equity') }} ({{ t('accounts') }})</td><td class="num">{{ equity_ledger|money }}</td></tr>
+          {% for row in groups.equity %}{% if row.balance %}
+          <tr><td class="tiny">{{ row.code }} · {{ row.name }}</td><td class="num">{{ (-row.balance)|money }}</td></tr>
+          {% endif %}{% endfor %}
           <tr><td>{{ t('retained_earnings') }}</td><td class="num">{{ retained|money }}</td></tr>
         </tbody>
         <tfoot><tr><td>{{ t('total') }} {{ t('liabilities') }} + {{ t('equity') }}</td>

@@ -1,0 +1,106 @@
+{% extends 'base.html' %}
+{% block actions %}
+<a class="btn" href="{{ url_for('profile') }}">{{ icon('arrow-left')|safe }} {{ t('profile') }}</a>
+{% endblock %}
+{% block content %}
+<div class="grid grid-side">
+  <div class="stack">
+    <div class="card">
+      <div class="card-head">
+        <span class="card-title">{{ t('two_factor') }}</span>
+        <div class="card-actions">
+          <span class="badge {{ 'b-ok' if totp_enabled else 'b-warn' }}">
+            {{ t('enabled') if totp_enabled else t('not_enabled') }}</span>
+        </div>
+      </div>
+      <div class="card-body">
+        {% if generated_codes %}
+        <div class="flash warning" style="margin-bottom:12px">
+          <div><b>{{ t('recovery_codes') }}</b><br>{{ t('recovery_codes_hint') }}</div>
+        </div>
+        <div class="code-list" style="margin-bottom:14px">
+          {% for code in generated_codes %}<span>{{ code }}</span>{% endfor %}
+        </div>
+        {% endif %}
+        {% if totp_enabled %}
+        <p class="tiny muted">{{ t('two_factor_on_hint') }}</p>
+        <form method="post" action="{{ url_for('security') }}" class="stack" style="margin-top:12px">
+          <input type="hidden" name="action" value="disable">
+          <div class="field"><label class="label" for="disable_password">{{ t('current_password') }}</label>
+            <input class="input" id="disable_password" name="current_password" type="password"
+                   autocomplete="current-password" required></div>
+          <div class="field"><label class="label" for="disable_code">{{ t('totp_code') }}</label>
+            <input class="input mono" id="disable_code" name="totp_code" inputmode="numeric"
+                   autocomplete="one-time-code" required></div>
+          <button class="btn btn-danger" type="submit">{{ t('disable_two_factor') }}</button>
+        </form>
+        <hr class="hr">
+        <form method="post" action="{{ url_for('security') }}" class="row">
+          <input type="hidden" name="action" value="regenerate">
+          <input class="input" type="password" name="current_password" placeholder="{{ t('current_password') }}"
+                 autocomplete="current-password" required>
+          <input class="input mono" type="text" name="totp_code" placeholder="{{ t('totp_code') }}"
+                 autocomplete="one-time-code" required>
+          <button class="btn" type="submit">{{ t('regenerate_recovery') }}</button>
+        </form>
+        {% elif setup_secret %}
+        <p class="tiny muted">{{ t('totp_setup_hint') }}</p>
+        <div class="totp-secret" style="margin:10px 0">{{ setup_secret }}</div>
+        <p class="tiny muted" style="word-break:break-all">{{ totp_uri }}</p>
+        <form method="post" action="{{ url_for('security') }}" class="row" style="margin-top:12px">
+          <input type="hidden" name="action" value="confirm">
+          <input class="input mono" name="totp_code" placeholder="{{ t('totp_code') }}"
+                 inputmode="numeric" autocomplete="one-time-code" required>
+          <button class="btn btn-primary" type="submit">{{ t('confirm_two_factor') }}</button>
+        </form>
+        {% else %}
+        <p class="tiny muted">{{ t('two_factor_off_hint') }}</p>
+        <form method="post" action="{{ url_for('security') }}" class="row" style="margin-top:12px">
+          <input type="hidden" name="action" value="start">
+          <input class="input" type="password" name="current_password" placeholder="{{ t('current_password') }}"
+                 autocomplete="current-password" required>
+          <button class="btn btn-primary" type="submit">{{ t('enable_two_factor') }}</button>
+        </form>
+        {% endif %}
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head"><span class="card-title">{{ t('active_sessions') }}</span></div>
+      <div class="table-wrap">
+        <table class="table">
+          <thead><tr><th>{{ t('session_device') }}</th><th>{{ t('ip_address') }}</th>
+            <th>{{ t('last_seen') }}</th><th class="act"></th></tr></thead>
+          <tbody>
+            {% for session in sessions %}
+            <tr>
+              <td>{{ t('this_device') if session.token_hash == current_hash else '' }}
+                <div class="tiny muted">{{ (session.user_agent or '')[:90] }}</div></td>
+              <td class="mono-sm">{{ session.ip or '—' }}</td>
+              <td class="mono-sm">{{ session.last_seen|stamp }}</td>
+              <td class="act">{% if session.token_hash == current_hash %}<span class="badge b-ok">{{ t('current') }}</span>{% endif %}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      <div class="card-body">
+        <form method="post" action="{{ url_for('security') }}" class="inline-form">
+          <input type="hidden" name="action" value="revoke_others">
+          <button class="btn btn-sm" type="submit">{{ t('sign_out_other_devices') }}</button>
+        </form>
+        <form method="post" action="{{ url_for('security') }}" class="inline-form">
+          <input type="hidden" name="action" value="revoke_all">
+          <button class="btn btn-sm btn-danger" type="submit">{{ t('sign_out_everywhere') }}</button>
+        </form>
+      </div>
+    </div>
+  </div>
+  <div class="stack">
+    <div class="card"><div class="card-body">
+      <div class="section-label">{{ t('security') }}</div>
+      <p class="tiny muted">{{ t('security_page_hint') }}</p>
+    </div></div>
+  </div>
+</div>
+{% endblock %}

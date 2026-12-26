@@ -6,22 +6,6 @@
 <title>{{ t('signup') }} · Sanadex.wanis.online</title>
 <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/static/app.css?v=4">
-<style>
-  .plan-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 4px 0 14px; }
-  .plan-card { position: relative; display: block; cursor: pointer; }
-  .plan-card input { position: absolute; opacity: 0; pointer-events: none; }
-  .plan-body { display: flex; flex-direction: column; gap: 2px; border: 1px solid var(--line, #ddd);
-    border-radius: 10px; padding: 10px 12px; background: var(--card, #fff); height: 100%; }
-  .plan-card.is-on .plan-body, .plan-card:has(input:checked) .plan-body {
-    border-color: var(--accent, #b5623a);
-    box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent, #b5623a) 18%, transparent); }
-  .plan-name { font-weight: 700; font-size: 13px; }
-  .plan-price { font-size: 17px; font-weight: 800; letter-spacing: -.01em; }
-  .plan-price em { font-style: normal; font-size: 11px; font-weight: 600; color: var(--muted, #777); }
-  .plan-note { font-size: 10.5px; color: var(--muted, #777); }
-  .plan-card.is-full { grid-column: 1 / -1; }
-  @media (max-width: 460px) { .plan-grid { grid-template-columns: 1fr; } }
-</style>
 </head>
 <body>
 <div class="auth">
@@ -44,7 +28,7 @@
   </aside>
 
   <main class="auth-main">
-    <div class="auth-card" style="width:min(500px,100%)">
+    <div class="auth-card signup-card">
       <div class="auth-lang">
         <a class="chip {{ 'is-on' if lang == 'ar' }}" href="{{ url_for('set_lang', code='ar') }}?next=/signup">العربية</a>
         <a class="chip {{ 'is-on' if lang == 'en' }}" href="{{ url_for('set_lang', code='en') }}?next=/signup">English</a>
@@ -55,10 +39,14 @@
           <p class="sub">{{ t('signup_hint') }}</p>
 
           {% if not allowed %}
-          <div class="flash warning">{{ icon('info')|safe }}<div>{{ t('signup_disabled') }}</div></div>
+          <div class="flash warning">{{ icon('info')|safe }}<div>{{ t(reason or 'signup_disabled') if reason else t('signup_disabled') }}</div></div>
           {% else %}
             {% if error %}<div class="flash danger" style="margin-bottom:12px">{{ error }}</div>{% endif %}
             <form method="post" action="{{ url_for('signup') }}" data-busy="off" autocomplete="off">
+              <div class="hp-field" aria-hidden="true">
+                <label for="website">Website</label>
+                <input id="website" name="website" type="text" tabindex="-1" autocomplete="off">
+              </div>
               <div class="section-label">{{ t('choose_plan') }}</div>
               <p class="tiny muted" style="margin:0 0 8px">{{ t('choose_plan_hint', days=trial_days) }}</p>
               <div class="plan-grid">
@@ -94,22 +82,31 @@
               </div>
               <div class="row" style="gap:10px;margin-bottom:10px">
                 <div class="field" style="flex:1">
-                  <label class="label" for="phone">{{ t('phone') }}</label>
-                  <input class="input" id="phone" name="phone" value="{{ form.get('phone', '') }}">
+                  <label class="label" for="phone">{{ t('phone') }} <span class="req">*</span></label>
+                  <input class="input" id="phone" name="phone" value="{{ form.get('phone', '') }}"
+                         dir="ltr" inputmode="tel" autocomplete="tel" required>
                 </div>
                 <div class="field" style="flex:1">
-                  <label class="label" for="email">{{ t('email') }}</label>
-                  <input class="input" id="email" name="email" type="email" value="{{ form.get('email', '') }}">
+                  <label class="label" for="email">{{ t('email') }} <span class="req">*</span></label>
+                  <input class="input" id="email" name="email" type="email"
+                         value="{{ form.get('email', '') }}" autocomplete="email" required>
                 </div>
               </div>
               <div class="field" style="margin-bottom:10px">
                 <label class="label" for="password">{{ t('password') }} <span class="req">*</span></label>
-                <input class="input" id="password" name="password" type="password" autocomplete="new-password" required>
+                <input class="input" id="password" name="password" type="password" minlength="10"
+                       autocomplete="new-password" required>
+                <span class="help">{{ t('password_policy_hint') }}</span>
               </div>
               <div class="field" style="margin-bottom:16px">
                 <label class="label" for="password2">{{ t('confirm_password') }} <span class="req">*</span></label>
                 <input class="input" id="password2" name="password2" type="password" autocomplete="new-password" required>
               </div>
+              {% if turnstile_site %}
+              <div class="cf-turnstile" data-sitekey="{{ turnstile_site }}" data-theme="auto"
+                   style="margin:0 0 14px"></div>
+              <script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>
+              {% endif %}
               <button class="btn btn-primary btn-block btn-lg" type="submit">{{ t('signup_submit') }}</button>
             </form>
           {% endif %}
@@ -117,6 +114,9 @@
           <p class="tiny" style="margin:16px 0 0;text-align:center">
             {{ t('signup_have_account') }}
             <a href="{{ url_for('login') }}" style="font-weight:700">{{ t('login') }}</a>
+          </p>
+          <p class="tiny" style="margin:8px 0 0;text-align:center">
+            <a href="{{ url_for('resend_verification') }}">{{ t('resend_verification') }}</a>
           </p>
         </div>
       </div>

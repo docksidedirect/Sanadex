@@ -104,7 +104,9 @@
           {{ icon('globe')|safe }}<span>{{ 'EN' if lang == 'ar' else 'ع' }}</span></a>
         <a href="{{ url_for('set_theme', name=('dark' if theme == 'light' else 'light')) }}?next={{ request.path|urlencode }}" title="{{ t('theme') }}">
           {{ icon('moon' if theme == 'light' else 'sun')|safe }}<span>{{ t('dark' if theme == 'light' else 'light') }}</span></a>
-        <a href="{{ url_for('logout') }}" title="{{ t('logout') }}">{{ icon('logout')|safe }}<span>{{ t('logout') }}</span></a>
+        <form method="post" action="{{ url_for('logout') }}" class="inline-form">
+          <button class="sb-link-btn" type="submit" title="{{ t('logout') }}">{{ icon('logout')|safe }}<span>{{ t('logout') }}</span></button>
+        </form>
       </div>
     </div>
   </aside>
@@ -145,9 +147,16 @@
         {{ icon('key')|safe }}
         <span>{% if lic.state == 'trial_expired' %}{{ t('license_banner_user_expired') }}
               {% else %}{{ t('license_banner_user_trial', days=lic.trial_days_left) }}{% endif %}</span>
-        {% if can('admin') %}
+        {% if can('platform') %}
         <a class="btn btn-sm" href="{{ url_for('license') }}">{{ t('license_manage') }}</a>
         {% endif %}
+      </div>
+      {% endif %}
+      {% if user and not user.is_admin and not company.phone_verified %}
+      <div class="license-strip is-danger">
+        {{ icon('shield')|safe }}
+        <span>{{ t('phone_verify_banner') }}</span>
+        <a class="btn btn-sm" href="{{ url_for('phone_verify') }}">{{ t('verify_phone') }}</a>
       </div>
       {% endif %}
       {% if flashes %}

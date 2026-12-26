@@ -16,16 +16,23 @@ checklists that matter for a business system (backups, HTTPS, secrets).
 
 ## 0. Before you expose it to anyone
 
-1. **Set a session secret** (`SANADEX_SECRET`). Generate one:
+1. **Set two independent secrets** (`SANADEX_SECRET` and
+   `SANADEX_LICENSE_SECRET`). Generate each one:
    ```bash
    python -c "import secrets; print(secrets.token_urlsafe(48))"
    ```
-   Without it every install shares the built-in key, which lets anyone forge a
-   session cookie if they know the source.
-2. **Change the admin password** — do not ship `admin123`. Users → edit `admin`.
-3. **Turn on automatic backups** (Settings → backups) and link Google Drive.
-4. **Use HTTPS** if the app is reachable from the internet (Option B/C/D).
-5. **Keep the database on local disk** (SQLite + WAL over network shares is unsafe).
+   The app refuses to start in production (`run_prod.py`) without them.
+2. **Pin or rotate the administrator password** with
+   `SANADEX_ADMIN_PASSWORD` (10+ chars, letter + digit, not a common password),
+   or run `python manage.py reset-admin`. The old `admin123` is actively refused
+   at login. Never leave `ADMIN_PASSWORD.txt` on a server after first boot.
+3. **Use HTTPS** and set `SANADEX_FORCE_HTTPS=1` + `SANADEX_TRUST_PROXY=1`.
+4. **Set `SANADEX_PUBLIC_URL`** to the final HTTPS address (used in
+   verification/reset links).
+5. **Configure SMTP, Cloudflare Turnstile** and optionally Twilio SMS. Until
+   they are ready, self sign-up stays closed. See [`SECURITY.md`](SECURITY.md).
+6. **Turn on automatic backups** (Settings → backups) and link Google Drive.
+7. **Keep the database on local disk** (SQLite + WAL over network shares is unsafe).
 
 Environment variables (all optional; defaults in brackets):
 
@@ -34,6 +41,12 @@ Environment variables (all optional; defaults in brackets):
 | `SANADEX_SECRET` | session signing key — **set in production** |
 | `SANADEX_LICENSE_SECRET` | signs generated licence keys — keep private |
 | `SANADEX_FORCE_HTTPS` | `1` behind a TLS proxy — enables Secure cookies + HSTS |
+| `SANADEX_TRUST_PROXY` | `1` only when a trusted proxy overwrites forwarded headers |
+| `SANADEX_PUBLIC_URL` | public HTTPS URL used in verification/reset links |
+| `SANADEX_SMTP_*` | SMTP host/port/user/password/from/TLS for activation and resets |
+| `SANADEX_TURNSTILE_SITE_KEY` / `..._SECRET_KEY` | Cloudflare Turnstile bot protection |
+| `SANADEX_TWILIO_ACCOUNT_SID` / `..._AUTH_TOKEN` / `..._FROM` | optional SMS OTP |
+| `SANADEX_SESSION_DAYS` / `SANADEX_SESSION_IDLE_HOURS` | absolute/idle session limits [`7` / `12`] |
 | `SANADEX_DB_PATH` | SQLite file [`sanadex.db` next to `app.py`] |
 | `SANADEX_BACKUP_DIR` | backups folder [`backups/`] |
 | `SANADEX_UPLOAD_DIR` | logos/uploads folder [`uploads/`] |
@@ -58,10 +71,16 @@ on the server. Add them under **Application → Environment Variables**, then
 | --- | --- | --- |
 | `SANADEX_SECRET` | **yes** | 48+ random characters |
 | `SANADEX_LICENSE_SECRET` | **yes** | private licence-signing secret |
-| `SANADEX_ADMIN_PASSWORD` | optional | pin the initial admin password |
+| `SANADEX_FORCE_HTTPS` | **yes** | `1` |
+| `SANADEX_TRUST_PROXY` | recommended | `1` behind Coolify's proxy |
+| `SANADEX_PUBLIC_URL` | **yes** | `https://sanadex.wanis.online` |
+| `SANADEX_ADMIN_PASSWORD` | recommended | strong 10+ char admin password |
+| `SANADEX_SMTP_HOST` / `..._USER` / `..._PASSWORD` / `..._FROM` | for self sign-up | SMTP delivery |
+| `SANADEX_TURNSTILE_SITE_KEY` / `..._SECRET_KEY` | for self sign-up | Turnstile keys |
+| `SANADEX_TWILIO_ACCOUNT_SID` / `..._AUTH_TOKEN` / `..._FROM` | optional | phone OTP |
 | `SANADEX_TELEGRAM_TOKEN` | optional | token from @BotFather |
 | `SANADEX_TELEGRAM_CHAT_ID` | optional | your numeric Telegram id |
-| `SANADEX_PUBLIC_URL` | optional | `https://your-app-domain` |
+| `SANADEX_PUBLIC_URL` | **yes** | `https://your-app-domain` |
 | `SANADEX_TELEGRAM_DIGEST_HOUR` | optional | `21` |
 | `SANADEX_TELEGRAM_DISABLE` | only with >1 replica | `1` on all but one |
 

@@ -2,6 +2,7 @@
 """Sanadex.wanis.online - vouchers, cheques, installments and service payments."""
 import time
 
+import accounting
 import core
 import db
 from core import (T, add_batch, audit, base_qty, can, default_treasury, export_rows, flash, guard,
@@ -106,6 +107,7 @@ def voucher_new(req):
         voucher_id = x(req.db, f'INSERT INTO vouchers({columns}) VALUES({",".join("?" * len(data))})',
                        tuple(data.values()))
         _voucher_effect(req, data)
+        accounting.post_voucher(req.db, voucher_id)
         audit(req, 'create', 'vouchers', voucher_id, data['number'])
         flash(req, T(req, 'saved'), 'success')
         return redirect(url_for('voucher_print', vid=voucher_id), req)
@@ -123,6 +125,7 @@ def voucher_edit(req, vid):
     if req.method == 'POST':
         old = dict(row)
         _voucher_effect(req, old, reverse=True)
+        accounting.reverse_voucher(req.db, vid, req.user['id'])
         data = _voucher_data(req)
         if data['amount'] <= 0:
             _voucher_effect(req, old)
@@ -131,6 +134,7 @@ def voucher_edit(req, vid):
         sets = ', '.join(f'{key}=?' for key in data)
         ex(req.db, f'UPDATE vouchers SET {sets} WHERE id=?', tuple(data.values()) + (vid,))
         _voucher_effect(req, data)
+        accounting.post_voucher(req.db, vid)
         audit(req, 'update', 'vouchers', vid)
         flash(req, T(req, 'saved'), 'success')
         return redirect(url_for('voucher_print', vid=vid), req)
@@ -145,6 +149,7 @@ def voucher_delete(req, vid):
     row = one(req.db, 'SELECT * FROM vouchers WHERE id=?', (vid,))
     if row:
         _voucher_effect(req, row, reverse=True)
+        accounting.reverse_voucher(req.db, vid, req.user['id'])
         ex(req.db, 'DELETE FROM vouchers WHERE id=?', (vid,))
         audit(req, 'delete', 'vouchers', vid)
         flash(req, T(req, 'deleted'), 'warning')
@@ -193,6 +198,7 @@ def cheque_clear(req, cid):
     treasury_delta(req.db, treasury_id, cheque['amount'] if incoming else -cheque['amount'])
     if cheque['party_id']:
         party_delta(req.db, cheque['party_type'], cheque['party_id'], -cheque['amount'])
+    accounting.post_voucher(req.db, voucher_id)
     ex(req.db, "UPDATE cheques SET status='cleared', treasury_id=? WHERE id=?", (treasury_id, cid))
     audit(req, 'update', 'cheques', cid, 'cleared')
     flash(req, T(req, 'cheque_cleared'), 'success')
@@ -314,6 +320,7 @@ def installment_pay(req, iid):
                     f"{T(req, 'installment_amount')} #{iid}", req.user['id'], time.time()))
     treasury_delta(req.db, treasury_id, amount)
     party_delta(req.db, 'customer', row['customer_id'], -amount)
+    accounting.post_voucher(req.db, voucher_id)
     paid_amount = round(core.safe_float(row['paid_amount']) + amount, 2)
     fully = paid_amount >= core.safe_float(row['amount']) - 0.005
     ex(req.db, 'UPDATE installments SET paid=?, paid_date=?, paid_amount=?, treasury_id=? WHERE id=?',
@@ -362,11 +369,12 @@ def service_collect(req, rid):
         return redirect(url_for('services'), req)
     treasury_id = req.i('treasury_id') or default_treasury(req)
     number = next_number(req, 'voucher')
-    x(req.db, '''INSERT INTO vouchers(number,vtype,treasury_id,party_type,party_id,amount,vdate,note,
+    voucher_id = x(req.db, '''INSERT INTO vouchers(number,vtype,treasury_id,party_type,party_id,amount,vdate,note,
                  user_id,ctime) VALUES(?,?,?,?,?,?,?,?,?,?)''',
       (number, 'receipt', treasury_id, '', 0, amount, today(),
        f"{T(req, 'service_orders')} · {order['customer_name']}", req.user['id'], time.time()))
     treasury_delta(req.db, treasury_id, amount)
+    accounting.post_service_receipt(req.db, voucher_id)
     ex(req.db, 'UPDATE service_orders SET paid=paid+? WHERE id=?', (amount, rid))
     audit(req, 'update', 'service_orders', rid, f'collected {amount}')
     flash(req, T(req, 'payment_saved'), 'success')

@@ -2,6 +2,7 @@
 """Sanadex.wanis.online - reports, statements and the accounting module."""
 import datetime
 
+import accounting
 import core
 from core import (T, audit, can, date_range, export_rows, flash, guard, money, one, q, render,
                   scalar, today, x)
@@ -124,44 +125,23 @@ def report_pl(req):
     if blocked:
         return blocked
     d1, d2 = date_range(req)
-    revenue = scalar(req.db, "SELECT COALESCE(SUM(net-tax),0) v FROM invoices "
-                             "WHERE itype='sale' AND status!='cancelled' AND idate BETWEEN ? AND ?",
-                     (d1, d2))
-    cogs = scalar(req.db, '''SELECT COALESCE(SUM(ii.qty*ii.cost),0) v FROM invoice_items ii
-                             JOIN invoices v ON v.id=ii.invoice_id
-                             WHERE v.itype='sale' AND v.status!='cancelled' AND v.idate BETWEEN ? AND ?''',
-                  (d1, d2))
-    returns = scalar(req.db, "SELECT COALESCE(SUM(amount),0) v FROM credit_notes "
-                             "WHERE party_type='customer' AND ctype='discount' AND cdate BETWEEN ? AND ?",
-                     (d1, d2))
-    withdrawals = scalar(req.db, 'SELECT COALESCE(SUM(amount),0) v FROM withdrawals '
-                                 'WHERE wdate BETWEEN ? AND ?', (d1, d2))
-    damages = scalar(req.db, '''SELECT COALESCE(SUM(d.qty * COALESCE((SELECT factor FROM item_units u
-                               WHERE u.id=d.unit_id),1) * i.purchase_price),0) v
-                               FROM damages d JOIN items i ON i.id=d.item_id
-                               WHERE d.ddate BETWEEN ? AND ?''', (d1, d2))
-    journal_expense = scalar(req.db, '''SELECT COALESCE(SUM(l.debit-l.credit),0) v FROM journal_lines l
-                                        JOIN journals j ON j.id=l.journal_id
-                                        JOIN accounts_chart a ON a.id=l.account_id
-                                        WHERE a.atype='expense' AND j.jdate BETWEEN ? AND ?''', (d1, d2))
-    journal_revenue = scalar(req.db, '''SELECT COALESCE(SUM(l.credit-l.debit),0) v FROM journal_lines l
-                                        JOIN journals j ON j.id=l.journal_id
-                                        JOIN accounts_chart a ON a.id=l.account_id
-                                        WHERE a.atype='revenue' AND j.jdate BETWEEN ? AND ?''', (d1, d2))
-    gross = revenue - returns - cogs
-    expenses = withdrawals + damages + journal_expense
+    rows = account_balances(req.db, d1, d2)
+    revenue = round(sum(core.safe_float(r['credit']) - core.safe_float(r['debit'])
+                        for r in rows if r.get('atype') == 'revenue'), 2)
+    cogs = round(sum(core.safe_float(r['debit']) - core.safe_float(r['credit'])
+                     for r in rows if r.get('code') == '5100'), 2)
+    expenses = round(sum(core.safe_float(r['debit']) - core.safe_float(r['credit'])
+                         for r in rows if r.get('atype') == 'expense'
+                         and r.get('code') != '5100'), 2)
+    gross = round(revenue - cogs, 2)
     net = gross - expenses
     sections = [
         {'title': 'revenue', 'rows': [
             {'label': 'sales', 'value': revenue},
-            {'label': 'credit_notes', 'value': -returns},
-            {'label': 'journal_revenue', 'value': journal_revenue},
-        ], 'total': revenue - returns + journal_revenue},
+        ], 'total': revenue},
         {'title': 'cogs', 'rows': [{'label': 'cost_of_sales', 'value': -cogs}], 'total': -cogs},
         {'title': 'expenses', 'rows': [
-            {'label': 'expense_withdrawals', 'value': -withdrawals},
-            {'label': 'expense_damages', 'value': -damages},
-            {'label': 'expense_journals', 'value': -journal_expense},
+            {'label': 'expense_journals', 'value': -expenses},
         ], 'total': -expenses},
     ]
     if req.q('export'):
@@ -667,11 +647,11 @@ def journal_new(req):
             return redirect(url_for('journal_new'), req)
         count = scalar(req.db, 'SELECT COUNT(*) c FROM journals') + 1
         number = f'JV-{count:05d}'
-        journal_id = x(req.db, 'INSERT INTO journals(number,jdate,note,user_id,ctime,ref) '
-                               'VALUES(?,?,?,?,?,?)',
+        journal_id = x(req.db, 'INSERT INTO journals(number,jdate,note,user_id,ctime,ref,source_type,'
+                               'source_id,reversal_of,reversed_by) VALUES(?,?,?,?,?,?,?,?,?,?)',
                        (number, req.f('jdate') or today(), (req.f('note') or '').strip(),
                         req.user['id'], datetime.datetime.now().timestamp(),
-                        (req.f('ref') or '').strip()))
+                        (req.f('ref') or '').strip(), 'manual', 0, 0, 0))
         for account_id, debit, credit, line_note in lines:
             x(req.db, 'INSERT INTO journal_lines(journal_id,account_id,debit,credit,note) '
                       'VALUES(?,?,?,?,?)', (journal_id, account_id, debit, credit, line_note))
@@ -703,6 +683,10 @@ def journal_delete(req, jid):
     blocked = guard(req, 'p_acc')
     if blocked:
         return blocked
+    journal = one(req.db, 'SELECT * FROM journals WHERE id=?', (jid,))
+    if journal and (journal.get('source_type') or 'manual') != 'manual':
+        flash(req, T(req, 'cannot_delete_posted_journal'), 'danger')
+        return redirect(url_for('journal_view', jid=jid), req)
     ex(req.db, 'DELETE FROM journal_lines WHERE journal_id=?', (jid,))
     ex(req.db, 'DELETE FROM journals WHERE id=?', (jid,))
     audit(req, 'delete', 'journals', jid)
@@ -752,38 +736,31 @@ def balance_sheet(req):
     blocked = guard(req, 'p_acc')
     if blocked:
         return blocked
-    snapshot = financial_snapshot(req.db)
     rows = account_balances(req.db)
     groups = {'asset': [], 'liability': [], 'equity': [], 'revenue': [], 'expense': []}
     for row in rows:
         groups.setdefault(row['atype'], []).append(row)
-    ledger_assets = sum(core.safe_float(r['balance']) for r in groups['asset'])
-    ledger_liabilities = -sum(core.safe_float(r['balance']) for r in groups['liability'])
+    assets = round(sum(core.safe_float(r['balance']) for r in groups['asset']), 2)
+    liabilities = round(-sum(core.safe_float(r['balance']) for r in groups['liability']), 2)
     ledger_equity = -sum(core.safe_float(r['balance']) for r in groups['equity'])
-    ledger_profit = -sum(core.safe_float(r['balance']) for r in groups['revenue']) - \
-        sum(core.safe_float(r['balance']) for r in groups['expense'])
-    assets = snapshot['cash'] + snapshot['inventory'] + snapshot['receivables'] + ledger_assets
-    liabilities = snapshot['payables'] + max(snapshot['tax'], 0) + ledger_liabilities
-    equity_ledger = ledger_equity + ledger_profit
-    retained = round(assets - liabilities - equity_ledger, 2)
+    retained = round(
+        -sum(core.safe_float(r['balance']) for r in groups['revenue'])
+        - sum(core.safe_float(r['balance']) for r in groups['expense']), 2)
+    equity_ledger = round(ledger_equity, 2)
+    total_liab_equity = round(liabilities + equity_ledger + retained, 2)
     if req.q('export'):
         data = [[T(req, 'balance_sheet')], [T(req, 'description'), T(req, 'amount')],
-                [T(req, 'cash_balance'), snapshot['cash']], [T(req, 'inventory_value'), snapshot['inventory']],
-                [T(req, 'receivables'), snapshot['receivables']],
-                [T(req, 'assets') + ' ' + T(req, 'accounts'), ledger_assets],
-                [T(req, 'total') + ' ' + T(req, 'assets'), round(assets, 2)],
-                [T(req, 'payables'), snapshot['payables']], [T(req, 'tax_due'), snapshot['tax']],
-                [T(req, 'liabilities') + ' ' + T(req, 'accounts'), ledger_liabilities],
+                [T(req, 'assets') + ' ' + T(req, 'accounts'), assets],
+                [T(req, 'liabilities') + ' ' + T(req, 'accounts'), liabilities],
                 [T(req, 'equity') + ' ' + T(req, 'accounts'), equity_ledger],
                 [T(req, 'retained_earnings'), retained],
                 [T(req, 'total') + ' ' + T(req, 'liabilities') + '+' + T(req, 'equity'),
-                 round(liabilities + equity_ledger + retained, 2)]]
+                 total_liab_equity]]
         return export_rows('balance-sheet.xlsx', data)
     return render(req, 'balance_sheet.html', title=T(req, 'balance_sheet'), active='balance_sheet',
-                  snapshot=snapshot, groups=groups, assets=assets, liabilities=liabilities,
+                  groups=groups, assets=assets, liabilities=liabilities,
                   equity_ledger=equity_ledger, retained=retained,
-                  total_liab_equity=liabilities + equity_ledger + retained, ledger_assets=ledger_assets,
-                  ledger_liabilities=ledger_liabilities, ledger_profit=ledger_profit)
+                  total_liab_equity=total_liab_equity)
 
 
 @router.route('cash_flow', '/cash-flow', ('GET',))
@@ -792,28 +769,28 @@ def cash_flow(req):
     if blocked:
         return blocked
     d1, d2 = date_range(req)
-    receipts = scalar(req.db, "SELECT COALESCE(SUM(amount),0) v FROM vouchers WHERE vtype='receipt' "
-                              "AND vdate BETWEEN ? AND ?", (d1, d2))
-    payments = scalar(req.db, "SELECT COALESCE(SUM(amount),0) v FROM vouchers WHERE vtype='payment' "
-                              "AND vdate BETWEEN ? AND ?", (d1, d2))
-    invoice_sales = scalar(req.db, "SELECT COALESCE(SUM(paid),0) v FROM invoices WHERE itype='sale' "
-                                   "AND status!='cancelled' AND idate BETWEEN ? AND ?", (d1, d2))
-    invoice_purchases = scalar(req.db, "SELECT COALESCE(SUM(paid),0) v FROM invoices WHERE itype='purchase' "
-                                       "AND status!='cancelled' AND idate BETWEEN ? AND ?", (d1, d2))
-    withdrawals = scalar(req.db, 'SELECT COALESCE(SUM(amount),0) v FROM withdrawals WHERE wdate BETWEEN ? AND ?',
-                         (d1, d2))
-    closing = scalar(req.db, 'SELECT COALESCE(SUM(balance),0) v FROM treasuries')
-    inflow = receipts + invoice_sales
-    outflow = payments + invoice_purchases + withdrawals
+    base = '''SELECT COALESCE(SUM(l.debit),0) receipts, COALESCE(SUM(l.credit),0) payments
+              FROM journal_lines l JOIN journals j ON j.id=l.journal_id
+              JOIN accounts_chart a ON a.id=l.account_id
+              WHERE a.code IN ('1110','1120') AND j.jdate BETWEEN ? AND ?
+                AND EXISTS (SELECT 1 FROM journal_lines l2
+                            JOIN accounts_chart a2 ON a2.id=l2.account_id
+                            WHERE l2.journal_id=j.id AND a2.code NOT IN ('1110','1120'))'''
+    totals = one(req.db, base, (d1, d2)) or {}
+    receipts = round(core.safe_float(totals.get('receipts')), 2)
+    payments = round(core.safe_float(totals.get('payments')), 2)
+    closing = round(core.safe_float(scalar(
+        req.db, "SELECT COALESCE(SUM(l.debit-l.credit),0) v FROM journal_lines l "
+                "JOIN accounts_chart a ON a.id=l.account_id "
+                "WHERE a.code IN ('1110','1120')")), 2)
+    inflow = receipts
+    outflow = payments
     net = inflow - outflow
     sections = [
         {'title': 'receipts', 'rows': [
-            {'label': 'cash_from_customers', 'value': invoice_sales},
-            {'label': 'receipt', 'value': receipts}], 'total': inflow},
+            {'label': 'cash_receipts', 'value': receipts}], 'total': inflow},
         {'title': 'payments', 'rows': [
-            {'label': 'cash_to_suppliers', 'value': -invoice_purchases},
-            {'label': 'payment', 'value': -payments},
-            {'label': 'withdrawals', 'value': -withdrawals}], 'total': -outflow},
+            {'label': 'cash_payments', 'value': -payments}], 'total': -outflow},
     ]
     if req.q('export'):
         data = [[T(req, 'cash_flow')], [T(req, 'description'), T(req, 'amount')]]
@@ -846,17 +823,9 @@ def equity_statement(req):
                           JOIN journals j ON j.id=l.journal_id
                           JOIN accounts_chart a ON a.id=l.account_id
                           WHERE a.atype='expense' AND j.jdate BETWEEN ? AND ?''', (d1, d2))
-    sales_profit = scalar(req.db, '''SELECT COALESCE(SUM(ii.total - ii.qty*ii.cost),0) v FROM invoice_items ii
-                                     JOIN invoices v ON v.id=ii.invoice_id
-                                     WHERE v.itype='sale' AND v.status!='cancelled'
-                                     AND v.idate BETWEEN ? AND ?''', (d1, d2))
-    drawings = scalar(req.db, 'SELECT COALESCE(SUM(amount),0) v FROM withdrawals WHERE wdate BETWEEN ? AND ?',
-                      (d1, d2))
     rows = [{'label': 'capital', 'value': capital},
-            {'label': 'journal_profit', 'value': profit},
-            {'label': 'sales_profit', 'value': sales_profit},
-            {'label': 'expense_withdrawals', 'value': -drawings}]
-    total = capital + profit + sales_profit - drawings
+            {'label': 'journal_profit', 'value': profit}]
+    total = capital + profit
     if req.q('export'):
         data = [[T(req, 'equity_statement')], [T(req, 'description'), T(req, 'amount')]]
         data += [[T(req, r['label']), r['value']] for r in rows]
@@ -864,3 +833,13 @@ def equity_statement(req):
         return export_rows('equity.xlsx', data)
     return render(req, 'equity.html', title=T(req, 'equity_statement'), active='equity_statement',
                   rows=rows, total=total, d1=d1, d2=d2)
+
+
+@router.route('reconciliation', '/reconciliation', ('GET',))
+def reconciliation_page(req):
+    blocked = guard(req, 'p_acc')
+    if blocked:
+        return blocked
+    rows = accounting.reconciliation(req.db)
+    return render(req, 'reconciliation.html', title=T(req, 'ledger_reconciliation'),
+                  active='reconciliation', rows=rows)

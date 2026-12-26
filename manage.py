@@ -26,8 +26,13 @@ import time
 BASE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, BASE)
 
+import envfile  # noqa: E402
+envfile.load(os.path.join(BASE, '.env'))
+
 import db  # noqa: E402
 import license as license_lib  # noqa: E402
+import accounts  # noqa: E402
+import security  # noqa: E402
 from framework import APP_NAME, hash_password  # noqa: E402
 
 
@@ -44,8 +49,11 @@ def _open(db_path=None, backup_dir=None, upload_dir=None):
 
 def _random_password(length=10):
     alphabet = string.ascii_letters + string.digits
-    return ''.join(alphabet[int.from_bytes(os.urandom(1), 'big') % len(alphabet)]
-                   for _ in range(length))
+    while True:
+        value = ''.join(alphabet[int.from_bytes(os.urandom(1), 'big') % len(alphabet)]
+                        for _ in range(max(16, length)))
+        if security.password_problem(value):
+            return value
 
 
 def _ask_password(label):
@@ -66,8 +74,9 @@ def _ask_password(label):
     if first != second:
         print('Passwords do not match.')
         sys.exit(1)
-    if len(first) < 6:
-        print('Use at least 6 characters.')
+    problem = security.password_problem(first)
+    if problem:
+        print(f'Weak password: {problem}')
         sys.exit(1)
     return first
 
@@ -91,7 +100,8 @@ def cmd_info(args):
     conn = _open(args.db, args.backup_dir, args.upload_dir)
     _banner(conn)
     print('\nUsers:')
-    users = db.q(conn, 'SELECT id, username, full_name, active, is_admin, role_id, last_login FROM users ORDER BY id')
+    users = db.q(conn, 'SELECT id, username, full_name, active, is_admin, role_id, last_login, '
+                       'company_id, legacy_shared FROM users ORDER BY id')
     if not users:
         print('  (none)')
     for user in users:
@@ -101,8 +111,11 @@ def cmd_info(args):
             flags.append('admin')
         if not user['active']:
             flags.append('DISABLED')
+        if user['legacy_shared']:
+            flags.append('LEGACY-SHARED')
         print(f"  #{user['id']:<3} {user['username']:<18} {user['full_name'] or '':<22} "
-              f"role={user['role_id'] or '-':<4} last={last:<16} {' '.join(flags)}")
+              f"company={user['company_id'] or '-':<4} role={user['role_id'] or '-':<4} "
+              f"last={last:<16} {' '.join(flags)}")
     print('\nData:')
     for table in ('items', 'customers', 'suppliers', 'invoices', 'doc_orders', 'vouchers',
                   'treasuries', 'stores', 'employees', 'journals'):
@@ -121,14 +134,17 @@ def _ensure_admin(conn, username, password, full_name='Administrator'):
     existing = db.one(conn, 'SELECT id FROM users WHERE username=?', (username,))
     hashed = hash_password(password)
     if existing:
-        db.ex(conn, 'UPDATE users SET password=?, active=1, is_admin=1 WHERE id=?',
+        db.ex(conn, 'UPDATE users SET password=?, active=1, is_admin=1, company_id=1, '
+                    'email_verified=1, phone_verified=1, must_change_password=0 WHERE id=?',
               (hashed, existing['id']))
         print(f'Password updated for "{username}" (id {existing["id"]}) and the account was re-enabled.')
         return existing['id']
-    role = db.one(conn, 'SELECT id FROM roles ORDER BY id LIMIT 1')
-    db.ex(conn, 'INSERT INTO users(username,password,full_name,role_id,is_admin,active,created_at) '
-                'VALUES(?,?,?,?,?,?,?)',
-          (username, hashed, full_name, role['id'] if role else 0, 1, 1, time.time()))
+    role = db.one(conn, 'SELECT id FROM roles WHERE company_id=1 ORDER BY id LIMIT 1')
+    db.ex(conn, 'INSERT INTO users(username,password,full_name,role_id,is_admin,active,'
+                'created_at,company_id,email_verified,phone_verified) '
+                'VALUES(?,?,?,?,?,?,?,?,?,?)',
+          (username, hashed, full_name, role['id'] if role else 0, 1, 1, time.time(),
+           1, 1, 1))
     new_id = db.scalar(conn, 'SELECT id FROM users WHERE username=?', (username,))
     print(f'Created admin user "{username}" (id {new_id}).')
     return new_id
@@ -138,6 +154,12 @@ def cmd_reset_admin(args):
     conn = _open(args.db, args.backup_dir, args.upload_dir)
     _banner(conn)
     password = args.password or _ask_password(f'New password for "{args.username}": ')
+    if args.password:
+        problem = security.password_problem(password)
+        if problem:
+            print(f'Weak password rejected: {problem}')
+            conn.close()
+            sys.exit(1)
     _ensure_admin(conn, args.username, password, args.full_name)
     print('\nDone. Sign in with:')
     print(f'  username: {args.username}')
@@ -150,6 +172,73 @@ def cmd_create_admin(args):
     args.password = args.password or _ask_password(f'Password for new admin "{args.username}": ')
     cmd_reset_admin(args)
     print('\nNote: the built-in administrator is a normal Users record — manage it from the Users screen too.')
+
+
+def cmd_delete_account(args):
+    conn = _open(args.db, args.backup_dir, args.upload_dir)
+    _banner(conn)
+    if args.all_legacy:
+        targets = db.q(conn, 'SELECT id,username,full_name FROM users '
+                             'WHERE legacy_shared=1 ORDER BY id')
+    elif args.username:
+        target = db.one(conn, 'SELECT id,username,full_name FROM users WHERE username=?',
+                        (args.username.strip(),))
+        targets = [target] if target else []
+    else:
+        print('Pass --username NAME or --all-legacy.')
+        conn.close()
+        sys.exit(2)
+    if not targets:
+        print('No matching accounts.')
+        conn.close()
+        return
+    for target in targets:
+        print(f"About to permanently delete {target['username']} "
+              f"({target.get('full_name') or ''})")
+        if not args.yes:
+            try:
+                answer = input('Type DELETE to confirm: ').strip()
+            except (EOFError, KeyboardInterrupt):
+                print('\nCancelled.')
+                conn.close()
+                sys.exit(1)
+            if answer != 'DELETE':
+                print('Skipped.')
+                continue
+        ok, reason = accounts.delete_user(conn, target['id'], purge_company=True)
+        print(f"  {'deleted' if ok else 'failed'}: {reason}")
+    conn.close()
+
+
+def cmd_create_tenant(args):
+    conn = _open(args.db, args.backup_dir, args.upload_dir)
+    _banner(conn)
+    if args.plan and not license_lib.plan(args.plan):
+        print(f'Unknown plan: {args.plan}')
+        conn.close()
+        sys.exit(1)
+    password = args.password or _random_password(16)
+    if args.password:
+        problem = security.password_problem(password)
+        if problem:
+            print(f'Weak password rejected: {problem}')
+            conn.close()
+            sys.exit(1)
+    try:
+        user, company = accounts.create_tenant_owner(
+            conn, args.company, args.full_name, args.username, args.email, args.phone, password)
+        if args.plan:
+            plan = license_lib.plan(args.plan)
+            license_lib.activate_subscription(conn, user['id'], plan['key'], 'cli')
+        print(f"Created company #{company['id']} {company['name']}")
+        print(f"  owner: {user['username']} (must change the password at first login)")
+        print(f"  password: {password}")
+        print(f"  plan: {args.plan or '14-day trial'}")
+    except ValueError as exc:
+        print(f'Could not create tenant: {exc}')
+        conn.close()
+        sys.exit(1)
+    conn.close()
 
 
 def cmd_list_users(args):
@@ -242,9 +331,13 @@ def cmd_init(args):
     _banner(conn)
     admin = db.one(conn, "SELECT id FROM users WHERE username='admin'")
     if not admin:
-        _ensure_admin(conn, 'admin', 'admin123')
-        print('\nFirst administrator created — the password was printed above '
-              '(or read ADMIN_PASSWORD.txt). Change it from Users.')
+        password, generated = db.initial_admin_password()
+        _ensure_admin(conn, 'admin', password)
+        if generated:
+            db._announce_initial_password(password, True)
+        print('\nFirst administrator created. Change its password from Users and delete '
+              'ADMIN_PASSWORD.txt.' if generated else
+              '\nFirst administrator created with the pinned SANADEX_ADMIN_PASSWORD.')
     else:
         print('\nDatabase ready. If sign-in fails: python manage.py reset-admin')
     conn.close()
@@ -271,6 +364,25 @@ def build_parser():
     create.add_argument('--password')
     create.add_argument('--full-name', default='Administrator')
     create.set_defaults(func=cmd_create_admin)
+
+    delete = sub.add_parser('delete-account',
+                            help='permanently delete an account (and its company data if it owns one)')
+    delete.add_argument('--username')
+    delete.add_argument('--all-legacy', action='store_true',
+                        help='delete every account locked by the tenancy migration')
+    delete.add_argument('--yes', action='store_true', help='do not prompt')
+    delete.set_defaults(func=cmd_delete_account)
+
+    tenant = sub.add_parser('create-tenant',
+                            help='manually create a company and its first Owner')
+    tenant.add_argument('--company', required=True)
+    tenant.add_argument('--full-name', required=True)
+    tenant.add_argument('--username', required=True)
+    tenant.add_argument('--email', required=True)
+    tenant.add_argument('--phone', required=True)
+    tenant.add_argument('--password', help='temporary password (omit to generate one)')
+    tenant.add_argument('--plan', help='optional paid plan to activate immediately')
+    tenant.set_defaults(func=cmd_create_tenant)
 
     sub.add_parser('users', help='list users').set_defaults(func=cmd_list_users)
     sub.add_parser('backup', help='create a backup now').set_defaults(func=cmd_backup)

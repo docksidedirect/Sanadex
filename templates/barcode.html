@@ -25,7 +25,7 @@
   </div>
   <div class="table-wrap">
     <table class="table" id="barcodeTable">
-      <thead><tr><th style="width:40px"><input type="checkbox" onclick="document.querySelectorAll('.pick').forEach(c=>c.checked=this.checked)"></th>
+      <thead><tr><th style="width:40px"><input type="checkbox" data-check-all=".pick"></th>
         <th>{{ t('code') }}</th><th>{{ t('item') }}</th><th>{{ t('category') }}</th>
         <th class="num">{{ t('sale_price') }}</th><th class="num">{{ t('units') }}</th></tr></thead>
       <tbody>

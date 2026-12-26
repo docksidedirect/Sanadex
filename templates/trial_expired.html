@@ -20,7 +20,9 @@
       <dt>{{ t('license_trial_days') }}</dt><dd class="mono">0</dd>
     </div>
     <div class="row" style="justify-content:center;margin-top:20px">
-      <a class="btn btn-primary" href="{{ url_for('logout') }}">{{ t('logout') }}</a>
+      <form method="post" action="{{ url_for('logout') }}" class="inline-form">
+        <button class="btn btn-primary" type="submit">{{ t('logout') }}</button>
+      </form>
       <a class="btn" href="{{ url_for('profile') }}">{{ t('profile') }}</a>
     </div>
     <p class="tiny muted" style="margin-top:16px">{{ t('license_contact_admin') }}</p>

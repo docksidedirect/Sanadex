@@ -9,7 +9,9 @@ call .venv\Scripts\activate.bat
 pip install --quiet --upgrade pip
 pip install --quiet "jinja2>=3.1" "waitress>=3.0"
 echo.
-echo   Sanadex.wanis.online is starting on http://localhost:8000
+echo   Sanadex.wanis.online production server
+echo   Configure .env first (SANADEX_SECRET, SANADEX_LICENSE_SECRET,
+echo   SANADEX_PUBLIC_URL, SANADEX_FORCE_HTTPS=1) and serve it behind HTTPS.
 echo   Close this window to stop it.
 echo   Cannot sign in? Run: python manage.py reset-admin
 echo.

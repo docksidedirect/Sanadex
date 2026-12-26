@@ -9,9 +9,13 @@ dialect, so both engines stay in sync and existing databases are upgraded in
 place (missing columns are added, never dropped).
 """
 import os
+import io
+import json
+import re
 import shutil
 import sqlite3
 import time
+import zipfile
 
 APP_NAME = 'Sanadex.wanis.online'
 BASE = os.path.dirname(os.path.abspath(__file__))
@@ -28,7 +32,7 @@ BACKUP_DIR = os.environ.get('SANADEX_BACKUP_DIR') or os.path.join(BASE, 'backups
 UPLOAD_DIR = os.environ.get('SANADEX_UPLOAD_DIR') or os.path.join(BASE, 'uploads')
 LEGACY_DB = os.path.join(BASE, 'sahm.db')
 KEEP_BACKUPS = 40
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 # --------------------------------------------------------------------------- #
 # schema declaration:  table -> [(column, kind, default)]
@@ -37,7 +41,7 @@ SCHEMA_VERSION = 4
 TABLES = {
     'company': [
         ('name', 'str', ''), ('phone', 'str', ''), ('address', 'str', ''), ('email', 'str', ''),
-        ('tax_number', 'str', ''), ('cr_number', 'str', ''), ('logo', 'str', ''), ('currency', 'str', ''),
+        ('tax_number', 'str', ''), ('cr_number', 'str', ''), ('logo', 'str', ''), ('currency', 'str', 'EGP'),
         ('company_type', 'str', 'retail'), ('lang', 'str', 'ar'), ('accent', 'str', 'clay'),
         ('inv_prefix', 'str', 'INV-'), ('inv_suffix', 'str', ''),
         ('pinv_prefix', 'str', 'PUR-'), ('pinv_suffix', 'str', ''),
@@ -55,9 +59,17 @@ TABLES = {
         ('telegram_enabled', 'int', 0), ('telegram_token', 'text', ''),
         ('telegram_chat_id', 'str', ''), ('telegram_digest_hour', 'int', 21),
         ('public_url', 'str', ''),
+        # Tenant/subscription state.  Platform company 1 is the admin's own row.
+        ('owner_user_id', 'int', 0), ('status', 'str', 'active'),
+        ('trial_started', 'ts', 0), ('trial_end', 'ts', 0),
+        ('platform', 'int', 0), ('deleted_at', 'ts', 0),
+        ('created_at', 'ts', 0),
+        ('phone_norm', 'str', ''), ('phone_verified', 'int', 0),
+        ('phone_verified_at', 'ts', 0),
     ],
     'roles': [
         ('name', 'str', ''), ('notes', 'str', ''), ('is_system', 'int', 0),
+        ('is_owner', 'int', 0),
         ('p_sell', 'int', 0), ('p_buy', 'int', 0), ('p_inv', 'int', 0), ('p_treasury', 'int', 0),
         ('p_reports', 'int', 0), ('p_settings', 'int', 0), ('p_hr', 'int', 0), ('p_acc', 'int', 0),
         ('p_services', 'int', 0), ('p_inst', 'int', 0),
@@ -68,6 +80,15 @@ TABLES = {
         ('is_admin', 'int', 0), ('active', 'int', 1), ('lang', 'str', ''),
         ('created_at', 'ts', 0), ('last_login', 'ts', 0), ('notes', 'str', ''),
         ('trial_started', 'ts', 0), ('licensed', 'int', 0),
+        # Identity, verification and session-hardening fields.
+        ('email_norm', 'str', ''), ('phone_norm', 'str', ''),
+        ('email_verified', 'int', 0), ('phone_verified', 'int', 0),
+        ('email_verified_at', 'ts', 0), ('phone_verified_at', 'ts', 0),
+        ('must_change_password', 'int', 0), ('totp_secret', 'str', ''),
+        ('totp_enabled', 'int', 0), ('signup_fingerprint', 'str', ''),
+        ('signup_ip', 'str', ''), ('legacy_shared', 'int', 0),
+        ('password_changed_at', 'ts', 0), ('last_ip', 'str', ''),
+        ('requested_plan', 'str', ''),
     ],
     'stores': [('name', 'str', ''), ('location', 'str', ''), ('phone', 'str', ''),
                ('manager', 'str', ''), ('active', 'int', 1)],
@@ -103,7 +124,8 @@ TABLES = {
                  ('discount', 'real', 0), ('tax', 'real', 0), ('tax_percent', 'real', 0),
                  ('net', 'real', 0), ('paid', 'real', 0), ('status', 'str', 'paid'),
                  ('notes', 'str', ''), ('ref', 'str', ''), ('user_id', 'int', 0),
-                 ('is_tax', 'int', 0), ('ctime', 'ts', 0), ('order_id', 'int', 0)],
+                 ('is_tax', 'int', 0), ('ctime', 'ts', 0), ('order_id', 'int', 0),
+                 ('journal_id', 'int', 0)],
     'invoice_items': [('invoice_id', 'int', 0), ('item_id', 'int', 0), ('unit_id', 'int', 0),
                       ('qty', 'real', 0), ('price', 'real', 0), ('cost', 'real', 0),
                       ('discount', 'real', 0), ('total', 'real', 0), ('expiry_date', 'str', ''),
@@ -119,16 +141,19 @@ TABLES = {
     'transfer_items': [('transfer_id', 'int', 0), ('item_id', 'int', 0), ('unit_id', 'int', 0),
                        ('qty', 'real', 0)],
     'damages': [('item_id', 'int', 0), ('store_id', 'int', 0), ('qty', 'real', 0), ('unit_id', 'int', 0),
-                ('ddate', 'str', ''), ('note', 'str', ''), ('user_id', 'int', 0), ('reason', 'str', '')],
+                ('ddate', 'str', ''), ('note', 'str', ''), ('user_id', 'int', 0), ('reason', 'str', ''),
+                ('journal_id', 'int', 0)],
     'withdrawals': [('treasury_id', 'int', 0), ('amount', 'real', 0), ('wtype', 'str', 'personal'),
-                    ('wdate', 'str', ''), ('note', 'str', ''), ('user_id', 'int', 0)],
+                    ('wdate', 'str', ''), ('note', 'str', ''), ('user_id', 'int', 0),
+                    ('journal_id', 'int', 0)],
     'vouchers': [('number', 'str', ''), ('vtype', 'str', 'receipt'), ('treasury_id', 'int', 0),
                  ('party_type', 'str', ''), ('party_id', 'int', 0), ('amount', 'real', 0),
                  ('vdate', 'str', ''), ('note', 'str', ''), ('user_id', 'int', 0),
-                 ('ctime', 'ts', 0), ('cheque_id', 'int', 0)],
+                 ('ctime', 'ts', 0), ('cheque_id', 'int', 0), ('journal_id', 'int', 0)],
     'credit_notes': [('number', 'str', ''), ('party_type', 'str', 'customer'), ('party_id', 'int', 0),
                      ('ctype', 'str', 'discount'), ('amount', 'real', 0), ('cdate', 'str', ''),
-                     ('note', 'str', ''), ('user_id', 'int', 0), ('ctime', 'ts', 0)],
+                     ('note', 'str', ''), ('user_id', 'int', 0), ('ctime', 'ts', 0),
+                     ('journal_id', 'int', 0)],
     'reminders': [('title', 'str', ''), ('rdate', 'str', ''), ('note', 'str', ''),
                   ('done', 'int', 0), ('user_id', 'int', 0), ('priority', 'str', 'normal'),
                   ('ref_type', 'str', ''), ('ref_id', 'int', 0)],
@@ -139,7 +164,9 @@ TABLES = {
                        ('parent_id', 'int', 0), ('atype', 'str', 'asset'), ('is_group', 'int', 0),
                        ('active', 'int', 1)],
     'journals': [('number', 'str', ''), ('jdate', 'str', ''), ('note', 'str', ''),
-                 ('user_id', 'int', 0), ('ctime', 'ts', 0), ('ref', 'str', '')],
+                 ('user_id', 'int', 0), ('ctime', 'ts', 0), ('ref', 'str', ''),
+                 ('source_type', 'str', ''), ('source_id', 'int', 0),
+                 ('reversal_of', 'int', 0), ('reversed_by', 'int', 0)],
     'journal_lines': [('journal_id', 'int', 0), ('account_id', 'int', 0), ('debit', 'real', 0),
                       ('credit', 'real', 0), ('note', 'str', '')],
     'installment_plans': [('customer_id', 'int', 0), ('invoice_id', 'int', 0), ('total', 'real', 0),
@@ -165,7 +192,8 @@ TABLES = {
     'advances': [('employee_id', 'int', 0), ('amount', 'real', 0), ('adate', 'str', ''),
                  ('note', 'str', ''), ('deducted', 'int', 0)],
     'payroll_runs': [('month', 'str', ''), ('run_date', 'str', ''), ('note', 'str', ''),
-                     ('user_id', 'int', 0), ('total_net', 'real', 0), ('ctime', 'ts', 0)],
+                     ('user_id', 'int', 0), ('total_net', 'real', 0), ('ctime', 'ts', 0),
+                     ('journal_id', 'int', 0)],
     'payslips': [('run_id', 'int', 0), ('employee_id', 'int', 0), ('base', 'real', 0),
                  ('bonus', 'real', 0), ('deduction', 'real', 0), ('advance', 'real', 0),
                  ('net', 'real', 0), ('att_days', 'real', 0)],
@@ -191,7 +219,44 @@ TABLES = {
                       ('days', 'int', 0), ('starts', 'ts', 0), ('expires', 'ts', 0),
                       ('status', 'str', 'pending'), ('created_at', 'ts', 0),
                       ('created_by', 'str', ''), ('note', 'str', '')],
+    # ---- platform/security tables ------------------------------------- #
+    'user_sessions': [('user_id', 'int', 0), ('token_hash', 'str', ''),
+                      ('created_at', 'ts', 0), ('last_seen', 'ts', 0),
+                      ('expires_at', 'ts', 0), ('revoked_at', 'ts', 0),
+                      ('ip', 'str', ''), ('user_agent', 'str', '')],
+    'email_verifications': [('user_id', 'int', 0), ('token_hash', 'str', ''),
+                            ('created_at', 'ts', 0), ('expires_at', 'ts', 0),
+                            ('used_at', 'ts', 0)],
+    'password_resets': [('user_id', 'int', 0), ('token_hash', 'str', ''),
+                        ('created_at', 'ts', 0), ('expires_at', 'ts', 0),
+                        ('used_at', 'ts', 0), ('ip', 'str', '')],
+    'phone_verifications': [('user_id', 'int', 0), ('phone_norm', 'str', ''),
+                            ('code_hash', 'str', ''), ('created_at', 'ts', 0),
+                            ('expires_at', 'ts', 0), ('used_at', 'ts', 0),
+                            ('attempts', 'int', 0)],
+    'signup_guards': [('user_id', 'int', 0), ('fingerprint', 'str', ''),
+                      ('device_id', 'str', ''), ('ip', 'str', ''),
+                      ('ip_prefix', 'str', ''), ('user_agent', 'str', ''),
+                      ('accept_language', 'str', ''), ('created_at', 'ts', 0)],
+    'trial_claims': [('user_id', 'int', 0), ('kind', 'str', ''),
+                     ('value_hash', 'str', ''), ('verified_at', 'ts', 0),
+                     ('created_at', 'ts', 0)],
+    'rate_events': [('bucket', 'str', ''), ('key', 'str', ''),
+                    ('ts', 'ts', 0)],
+    'user_recovery_codes': [('user_id', 'int', 0), ('code_hash', 'str', ''),
+                            ('used_at', 'ts', 0), ('created_at', 'ts', 0)],
+    'demo_batches': [('cash_treasury_id', 'int', 0), ('cash_amount', 'real', 0),
+                     ('created_at', 'ts', 0), ('user_id', 'int', 0)],
 }
+
+# Every operational table is tenant-owned.  The platform tables (company,
+# app_meta, licenses) and the three core tables created above predate tenancy;
+# company_id is added here rather than repeated in each declaration.
+PLATFORM_TABLES = {'company', 'app_meta', 'licenses'}
+TENANT_TABLES = set(TABLES) - PLATFORM_TABLES
+for _table in TENANT_TABLES:
+    if _table in TABLES and all(col[0] != 'company_id' for col in TABLES[_table]):
+        TABLES[_table].append(('company_id', 'int', 0))
 
 INDEXES = [
     ('ix_users_name', 'users', ['username'], True),
@@ -209,6 +274,17 @@ INDEXES = [
     ('ix_jlines', 'journal_lines', ['journal_id'], False),
     ('ix_inst_plan', 'installments', ['plan_id'], False),
     ('ix_sub_user', 'subscriptions', ['user_id', 'status'], False),
+    ('ix_session_token', 'user_sessions', ['token_hash'], True),
+    ('ix_session_user', 'user_sessions', ['user_id', 'revoked_at'], False),
+    ('ix_claim_kind', 'trial_claims', ['kind', 'value_hash'], True),
+    ('ix_claim_user', 'trial_claims', ['user_id'], False),
+    ('ix_guard_fp', 'signup_guards', ['fingerprint'], False),
+    ('ix_guard_company', 'signup_guards', ['company_id'], False),
+    ('ix_verify_user', 'email_verifications', ['user_id'], False),
+    ('ix_reset_user', 'password_resets', ['user_id'], False),
+    ('ix_phone_user', 'phone_verifications', ['user_id'], False),
+    ('ix_rate_key', 'rate_events', ['bucket', 'key', 'ts'], False),
+    ('ix_journal_source', 'journals', ['source_type', 'source_id'], False),
 ]
 
 KIND_SQLITE = {'int': 'INTEGER', 'real': 'REAL', 'str': 'TEXT', 'text': 'TEXT', 'ts': 'REAL'}
@@ -260,9 +336,17 @@ class Conn:
     def __init__(self, raw, dialect):
         self.raw = raw
         self.dialect = dialect
+        self.tenant_id = None
+        self.platform_admin = False
+        self._tenant_views_ready = False
+        # Request connections defer commits so a document and its ledger
+        # posting (or a failed workflow's partial changes) commit/roll back
+        # together.  Background helpers keep the default immediate behaviour.
+        self.defer_commit = False
 
     def execute(self, sql, args=()):
         args = tuple(args or ())
+        sql, args = self._rewrite_tenant_sql(sql, args)
         if self.dialect == 'mssql':
             cur = self.raw.cursor()
             low = sql.lstrip().lower()
@@ -277,6 +361,7 @@ class Conn:
         return Cursor(cur, self.dialect)
 
     def executemany(self, sql, seq):
+        sql, seq = self._rewrite_tenant_many(sql, seq)
         cur = self.raw.executemany(sql, seq)
         return Cursor(cur, self.dialect)
 
@@ -288,6 +373,11 @@ class Conn:
             self.raw.executescript(sql)
 
     def commit(self):
+        if self.defer_commit:
+            return
+        self.raw.commit()
+
+    def force_commit(self):
         self.raw.commit()
 
     def rollback(self):
@@ -301,6 +391,223 @@ class Conn:
             self.raw.close()
         except Exception:
             pass
+
+    # ------------------------------------------------------------------ #
+    # Tenant isolation.
+    #
+    # SQLite has no row-level security.  For every request that belongs to a
+    # tenant we install temporary views that make unqualified SELECTs
+    # company-scoped, and we rewrite INSERT/UPDATE/DELETE to target the real
+    # (`main`) table with company_id set/filtered.  Because every query in the
+    # product uses unqualified table names, this protects list screens, joins,
+    # subqueries, aggregates and by-id lookups without relying on each view
+    # author remembering to add a filter.
+    # ------------------------------------------------------------------ #
+    TENANT_COLUMNS = ('company_id',)
+
+    def set_tenant(self, company_id, platform_admin=False):
+        """Scope this connection to a company (or let the platform admin see all)."""
+        self.tenant_id = int(company_id or 0)
+        self.platform_admin = bool(platform_admin)
+        if self.dialect != 'sqlite':
+            # SQL Server is intentionally fail-closed: row-level security is a
+            # separate deployment task and must never silently fall back to a
+            # shared, unfiltered connection.
+            if not self.platform_admin:
+                raise RuntimeError(
+                    'Tenant isolation is not configured for SQL Server. '
+                    'Run Sanadex on SQLite or enable the equivalent SQL Server RLS policy.')
+            return
+        if self.platform_admin:
+            # Platform operators intentionally see every tenant (licence,
+            # support and account deletion screens).  Inserts still receive a
+            # concrete company id in _rewrite_tenant_sql.
+            self._tenant_views_ready = True
+            return
+        self._tenant_views_ready = False
+        self._install_tenant_views()
+
+    def _install_tenant_views(self):
+        if self._tenant_views_ready or self.tenant_id is None:
+            return
+        tenant = int(self.tenant_id)
+        # Rebuild from scratch in case set_tenant is called again on one connection.
+        for table in TENANT_TABLES:
+            try:
+                self.raw.execute(f'DROP VIEW IF EXISTS temp."{table}"')
+            except Exception:
+                pass
+        for table in TENANT_TABLES:
+            if table == 'company':
+                continue
+            try:
+                self.raw.execute(
+                    f'CREATE TEMP VIEW "{table}" AS '
+                    f'SELECT * FROM main."{table}" WHERE company_id = {tenant}')
+            except Exception:
+                # A table may not exist yet on an old database.  Closing the
+                # hole by failing closed is safer than silently exposing data.
+                raise
+        # The app historically asks for `company WHERE id=1`.  Present the
+        # current tenant's row under that conventional id, while writes are
+        # rewritten to the real company id below.
+        columns = [row['name'] for row in self.raw.execute(
+            'PRAGMA main.table_info(company)').fetchall()]
+        cols = ', '.join(
+            ('1 AS id' if name == 'id' else f'"{name}"')
+            for name in columns if name != 'company_id')
+        self.raw.execute(
+            f'CREATE TEMP VIEW "company" AS SELECT {cols} FROM main."company" '
+            f'WHERE id = {tenant}')
+        self._tenant_views_ready = True
+
+    @staticmethod
+    def _depth_find(sql, keyword, start=0):
+        """Find *keyword* at top level (not in quotes or nested parens)."""
+        keyword = keyword.lower()
+        depth = 0
+        quote = ''
+        i = start
+        n = len(sql)
+        while i < n:
+            ch = sql[i]
+            if quote in ('-', '/'):
+                if quote == '-' and ch == '\n':
+                    quote = ''
+                elif quote == '/' and sql[i:i + 2] == '*/':
+                    quote = ''
+                    i += 2
+                    continue
+                i += 1
+                continue
+            if quote:
+                if ch == quote:
+                    if i + 1 < n and sql[i + 1] == quote:
+                        i += 2
+                        continue
+                    quote = ''
+                i += 1
+                continue
+            if ch in ("'", '"', '`', '['):
+                quote = ch if ch != '[' else ']'
+                i += 1
+                continue
+            if ch == '-' and sql[i:i + 2] == '--':
+                quote = '-'
+                i += 2
+                continue
+            if ch == '/' and sql[i:i + 2] == '/*':
+                quote = '/'
+                i += 2
+                continue
+            if ch == '(':
+                depth += 1
+            elif ch == ')':
+                depth = max(0, depth - 1)
+            elif depth == 0 and sql[i:i + len(keyword)].lower() == keyword:
+                before = sql[i - 1] if i else ' '
+                after = sql[i + len(keyword)] if i + len(keyword) < n else ' '
+                if not (before.isalnum() or before == '_') and not (after.isalnum() or after == '_'):
+                    return i
+            i += 1
+        return -1
+
+    def _rewrite_tenant_sql(self, sql, args):
+        """Return a tenant-safe (sql, args) pair for a single statement."""
+        if self.tenant_id is None or self.dialect != 'sqlite':
+            return sql, args
+        text = str(sql or '')
+        stripped = text.lstrip()
+        match = re.match(r'^(INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+([A-Za-z_]\w*)\b',
+                         stripped, re.IGNORECASE | re.DOTALL)
+        if not match:
+            return sql, args
+        verb, table = match.group(1).upper(), match.group(2)
+        # Platform admin also writes through tenant tables (for example when
+        # creating an owner from /users).  Inserts need a company id; admin
+        # updates/deletes stay unscoped so support can act on any account.
+        default_company = self.tenant_id
+        if self.platform_admin:
+            if 'INSERT' not in verb:
+                return sql, args
+            default_company = 1
+
+        if table == 'company':
+            if 'INSERT' in verb:
+                # Company creation is a platform/signup operation; there is no
+                # company_id column to add here.
+                return sql, args
+            # Replace the conventional id=1 with the real tenant id.
+            new = re.sub(r'^\s*UPDATE\s+company\b', 'UPDATE main.company', text,
+                         count=1, flags=re.IGNORECASE)
+            where_pos = self._depth_find(new, 'where')
+            if where_pos < 0:
+                new = new.rstrip().rstrip(';') + ' WHERE id=?'
+                new_args = args + (int(default_company),)
+            elif re.search(r'\bid\s*=\s*1\b', new[where_pos:], re.IGNORECASE):
+                new = (new[:where_pos] + re.sub(
+                    r'\bid\s*=\s*1\b', 'id=?', new[where_pos:], count=1, flags=re.IGNORECASE))
+                new_args = args + (int(default_company),)
+            else:
+                new_args = args
+            return new, new_args
+
+        if table not in TENANT_TABLES:
+            return sql, args
+
+        if verb.startswith('INSERT'):
+            insert = re.match(
+                r'^\s*INSERT\s+INTO\s+([A-Za-z_]\w*)\s*\(([^)]*)\)\s*VALUES',
+                text, re.IGNORECASE | re.DOTALL)
+            if not insert:
+                raise RuntimeError('Unsupported tenant INSERT shape: refusing to write '
+                                   'without a company_id')
+            cols = [part.strip() for part in insert.group(2).split(',')]
+            if any(col.strip('"`[]').lower() == 'company_id' for col in cols):
+                new = re.sub(r'^\s*INSERT\s+INTO\s+' + re.escape(table) + r'\b',
+                             'INSERT INTO main.' + table, text, count=1, flags=re.IGNORECASE)
+                return new, args
+            new = (text[:insert.start(1)] + 'main.' + table + text[insert.end(1):])
+            # Insert company_id as the first column and first value.
+            shift = len('main.')
+            col_start, col_end = insert.start(2) + shift, insert.end(2) + shift
+            new = (new[:col_start] + 'company_id, ' + insert.group(2) + new[col_end:])
+            # The tenant value is the first positional argument, so the first
+            # VALUES slot must hold its placeholder.
+            new = re.sub(r'(?is)(\bVALUES\s*\()', r'\1?, ', new, count=1)
+            return new, (int(default_company),) + args
+
+        # UPDATE / DELETE: prefix the target table with main and add a
+        # company_id predicate.  Wrap an existing WHERE in parentheses so an
+        # OR expression cannot escape the tenant filter.
+        new = (text[:match.start(2)] + 'main.' + table + text[match.end(2):])
+        where_pos = self._depth_find(new, 'where')
+        if where_pos < 0:
+            new = new.rstrip().rstrip(';') + ' WHERE company_id=?'
+            return new, args + (int(default_company),)
+        new = new.rstrip().rstrip(';')
+        # Keep any trailing clause (none in this codebase) intact.
+        tail_positions = [p for p in (
+            self._depth_find(new, 'order by', where_pos),
+            self._depth_find(new, 'limit', where_pos),
+            self._depth_find(new, 'returning', where_pos)) if p >= 0]
+        tail_pos = min(tail_positions) if tail_positions else len(new)
+        body = new[where_pos + len('where'):tail_pos]
+        tail = new[tail_pos:]
+        rebuilt = (new[:where_pos] + 'WHERE (' + body.strip() + ') AND company_id=?'
+                   + (' ' + tail if tail else ''))
+        return rebuilt, args + (int(default_company),)
+
+    def _rewrite_tenant_many(self, sql, seq):
+        if self.tenant_id is None or self.dialect != 'sqlite':
+            return sql, seq
+        rows = []
+        new_sql = None
+        for args in seq:
+            sql2, args2 = self._rewrite_tenant_sql(sql, tuple(args or ()))
+            new_sql = sql2
+            rows.append(args2)
+        return (new_sql if new_sql is not None else sql), rows
 
 
 def connect():
@@ -447,6 +754,84 @@ def migrate(conn):
     return added
 
 
+def backfill_tenancy(conn):
+    """Put every pre-tenancy row into company 1 before tenant views are used."""
+    changed = 0
+    for table in sorted(TENANT_TABLES):
+        if not existing_columns(conn, table):
+            continue
+        cur = conn.execute(f'UPDATE {table} SET company_id=1 WHERE company_id IS NULL OR company_id=0')
+        changed += max(0, cur.rowcount or 0)
+    # Child tables inherit the company of their parent when an old partial
+    # migration left a zero behind.
+    for child, parent_col, parent in (
+        ('invoice_items', 'invoice_id', 'invoices'),
+        ('doc_order_items', 'order_id', 'doc_orders'),
+        ('transfer_items', 'transfer_id', 'transfers'),
+        ('payslips', 'run_id', 'payroll_runs'),
+        ('installments', 'plan_id', 'installment_plans'),
+        ('journal_lines', 'journal_id', 'journals'),
+        ('item_units', 'item_id', 'items'),
+        ('item_batches', 'item_id', 'items'),
+        ('stock_movements', 'item_id', 'items'),
+    ):
+        conn.execute(
+            f'UPDATE {child} SET company_id=COALESCE((SELECT p.company_id FROM {parent} p '
+            f'WHERE p.id={child}.{parent_col}), 1) '
+            f'WHERE company_id IS NULL OR company_id=0')
+    for row in q(conn, 'SELECT id FROM users'):
+        if row['id']:
+            conn.execute('UPDATE subscriptions SET company_id=COALESCE('
+                         '(SELECT company_id FROM users WHERE id=subscriptions.user_id),1) '
+                         'WHERE user_id=? AND (company_id IS NULL OR company_id=0)', (row['id'],))
+    conn.execute('UPDATE company SET created_at=? WHERE (created_at IS NULL OR created_at=0)',
+                 (time.time(),))
+    conn.execute('UPDATE users SET email_verified=1, phone_verified=1 '
+                 'WHERE is_admin=1')
+    try:
+        from security import normalise_phone
+        for user in q(conn, 'SELECT id,email,phone,email_norm,phone_norm FROM users'):
+            if not user.get('email_norm') and user.get('email'):
+                conn.execute('UPDATE users SET email_norm=? WHERE id=?',
+                             ((user['email'] or '').strip().lower(), user['id']))
+            if not user.get('phone_norm') and user.get('phone'):
+                conn.execute('UPDATE users SET phone_norm=? WHERE id=?',
+                             (normalise_phone(user['phone']), user['id']))
+    except Exception:
+        pass
+    for table in ('accounts_chart', 'price_tiers', 'stores', 'treasuries', 'job_roles',
+                  'salary_packages', 'roles'):
+        try:
+            conn.execute(
+                f'UPDATE {table} SET company_id=1 WHERE company_id IS NULL OR company_id=0')
+        except Exception:
+            pass
+    conn.execute("UPDATE company SET currency='EGP' WHERE currency IS NULL OR currency=''")
+    conn.commit()
+    return changed
+
+
+def lock_legacy_shared_accounts(conn):
+    """One-time fail-closed migration for accounts created under the old
+    one-shared-company model.
+
+    Their books were mixed together; silently giving any one of them company 1
+    would leak other people's data.  The platform administrator must review
+    and re-onboard legitimate customers explicitly.  Keeping this one-time flag
+    means a later restart never re-locks an account that has been reviewed.
+    """
+    if one(conn, "SELECT id FROM app_meta WHERE k='tenancy_lock_v5'"):
+        return 0
+    rows = q(conn, 'SELECT id,username FROM users WHERE is_admin=0 AND company_id=1 '
+                   'AND active=1')
+    for row in rows:
+        conn.execute('UPDATE users SET active=0, legacy_shared=1 WHERE id=?', (row['id'],))
+    conn.execute("INSERT INTO app_meta(k,v) VALUES('tenancy_lock_v5',?)",
+                 (str(int(time.time())),))
+    conn.commit()
+    return len(rows)
+
+
 # --------------------------------------------------------------------------- #
 # seed
 # --------------------------------------------------------------------------- #
@@ -484,10 +869,20 @@ def initial_admin_password():
     written to ADMIN_PASSWORD.txt next to the app.
     """
     env = os.environ.get('SANADEX_ADMIN_PASSWORD')
-    if env and len(env) >= 6:
+    if env:
+        try:
+            from security import password_problem
+        except Exception:
+            password_problem = lambda _value: ''
+        if password_problem(env):
+            raise RuntimeError('SANADEX_ADMIN_PASSWORD is too weak. Use at least 10 '
+                               'characters with a letter and a digit, and not a common password.')
         return env, False
     import secrets
-    return secrets.token_urlsafe(9), True
+    while True:
+        candidate = secrets.token_urlsafe(12)
+        if any(ch.isdigit() for ch in candidate) and any(ch.isalpha() for ch in candidate):
+            return candidate, True
 
 
 def _announce_initial_password(password, generated):
@@ -499,6 +894,10 @@ def _announce_initial_password(password, generated):
             handle.write('Sanadex.wanis.online — first administrator password\n')
             handle.write(f'username: admin\npassword: {password}\n')
             handle.write('Sign in, then change it from Users and delete this file.\n')
+        try:
+            os.chmod(INITIAL_ADMIN_FILE, 0o600)
+        except OSError:
+            pass
     except OSError:
         pass
     print('')
@@ -538,8 +937,15 @@ def _sync_pinned_admin_password(conn):
     variable is set it wins; remove it to change the password from the UI.
     """
     pinned = os.environ.get('SANADEX_ADMIN_PASSWORD')
-    if not pinned or len(pinned) < 6 or DIALECT != 'sqlite':
+    if not pinned or DIALECT != 'sqlite':
         return
+    try:
+        from security import password_problem
+        if password_problem(pinned):
+            raise RuntimeError('SANADEX_ADMIN_PASSWORD is too weak. Use at least 10 '
+                               'characters with a letter and a digit, and not a common password.')
+    except RuntimeError:
+        raise
     from framework import check_password, hash_password
     admin = one(conn, "SELECT * FROM users WHERE username='admin'")
     if not admin:
@@ -554,75 +960,168 @@ def _sync_pinned_admin_password(conn):
               '(remove the variable to change it from the UI)')
 
 
-def default_role_id(conn):
+ROLE_SEEDS = (
+    # name, notes, is_owner, p_sell, p_buy, p_inv, p_treasury, p_reports,
+    # p_settings, p_hr, p_acc, p_services, p_inst
+    ('Owner', 'Full access to this company, including users and backups', 1,
+     1, 1, 1, 1, 1, 1, 1, 1, 1, 1),
+    ('Manager', 'Runs day-to-day operations', 0, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1),
+    ('Accountant', 'Ledger, tax and reports', 0, 0, 0, 0, 0, 1, 0, 0, 1, 0, 0),
+    ('Cashier', 'Sales, receipts and customer payments', 0, 1, 0, 0, 1, 0, 0, 0, 0, 1, 1),
+    ('Storekeeper', 'Purchases, items and stock', 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0),
+    ('Viewer', 'Read-only reports', 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0),
+    ('Staff', 'Default operational role for legacy accounts', 0,
+     1, 1, 1, 1, 1, 0, 1, 1, 1, 1),
+)
+
+
+def owner_role_id(conn, company_id=None):
+    """Return the Owner role for a tenant, creating it when necessary."""
+    where, args = "is_owner=1", []
+    if company_id is not None:
+        where += ' AND company_id=?'
+        args.append(int(company_id))
+    row = one(conn, f'SELECT id FROM roles WHERE {where} ORDER BY id LIMIT 1', tuple(args))
+    if row:
+        return row['id']
+    seed = ROLE_SEEDS[0]
+    cols = ('name', 'notes', 'is_system', 'is_owner', 'p_sell', 'p_buy', 'p_inv',
+            'p_treasury', 'p_reports', 'p_settings', 'p_hr', 'p_acc', 'p_services', 'p_inst')
+    values = (seed[0], seed[1], 1) + tuple(seed[2:])
+    extra_cols = ', company_id' if company_id is not None else ''
+    extra_marks = ', ?' if company_id is not None else ''
+    extra_vals = (int(company_id),) if company_id is not None else ()
+    cur = conn.execute(
+        f'INSERT INTO roles({", ".join(cols)}{extra_cols}) '
+        f'VALUES({",".join("?" * len(cols))}{extra_marks})', values + extra_vals)
+    conn.commit()
+    return cur.lastrowid
+
+
+def default_role_id(conn, company_id=None):
     """Return (creating when needed) the built-in role for new accounts.
 
     Self-registered accounts get every operational permission but never the
     administrator flag, so the licence generator and user management stay
     owner-only. The role can still be edited from Roles afterwards.
     """
-    meta = one(conn, "SELECT v FROM app_meta WHERE k='default_role_id'")
-    if meta:
-        try:
-            rid = int(meta['v'])
-        except (TypeError, ValueError):
-            rid = 0
-        if rid and one(conn, 'SELECT id FROM roles WHERE id=?', (rid,)):
-            return rid
-    row = one(conn, "SELECT id FROM roles WHERE is_system=1 AND name='Staff' ORDER BY id")
+    where, args = "is_system=1 AND name='Staff'", []
+    if company_id is not None:
+        where += ' AND company_id=?'
+        args.append(int(company_id))
+    row = one(conn, f'SELECT id FROM roles WHERE {where} ORDER BY id', tuple(args))
     if row:
         rid = row['id']
     else:
+        extra_cols = ', company_id' if company_id is not None else ''
+        marks = ',?' if company_id is not None else ''
+        vals = ('Staff', 'Default role for new accounts', 1,
+                1, 1, 1, 1, 1, 0, 1, 1, 1, 1)
+        if company_id is not None:
+            vals += (int(company_id),)
         cur = conn.execute(
             'INSERT INTO roles(name,notes,is_system,p_sell,p_buy,p_inv,p_treasury,p_reports,'
-            'p_settings,p_hr,p_acc,p_services,p_inst) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
-            ('Staff', 'Default role for new accounts', 1,
-             1, 1, 1, 1, 1, 1, 1, 1, 1, 1))
+            'p_settings,p_hr,p_acc,p_services,p_inst' + extra_cols + ') '
+            'VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?' + marks + ')', vals)
         conn.commit()
         rid = cur.lastrowid
-    cur = conn.execute("UPDATE app_meta SET v=? WHERE k='default_role_id'", (str(rid),))
-    if not cur.rowcount:
-        conn.execute("INSERT INTO app_meta(k,v) VALUES('default_role_id',?)", (str(rid),))
-    conn.commit()
     return rid
+
+
+def seed_company_defaults(conn, company_id):
+    """Create the minimum chart, stores, treasuries and system roles for a tenant."""
+    cid = int(company_id)
+    def has(table):
+        return bool(one(conn, f'SELECT id FROM {table} WHERE company_id=? LIMIT 1', (cid,)))
+
+    if not has('accounts_chart'):
+        id_map = {}
+        for index, (code, name, name_en, old_parent, atype, is_group) in enumerate(CHART_SEED, 1):
+            parent = id_map.get(old_parent, 0)
+            cur = conn.execute(
+                'INSERT INTO accounts_chart(company_id,code,name,name_en,parent_id,atype,is_group) '
+                'VALUES(?,?,?,?,?,?,?)',
+                (cid, code, name, name_en, parent, atype, is_group))
+            id_map[index] = cur.lastrowid
+    if not has('price_tiers'):
+        for name, pct in (('Retail', 0), ('Semi wholesale', 5), ('Wholesale', 10)):
+            conn.execute('INSERT INTO price_tiers(company_id,name,percent) VALUES(?,?,?)',
+                         (cid, name, pct))
+    if not has('stores'):
+        conn.execute("INSERT INTO stores(company_id,name,location,active) "
+                     "VALUES(?, 'Main store','',1)", (cid,))
+    if not has('treasuries'):
+        conn.execute("INSERT INTO treasuries(company_id,name,ttype,balance,active) "
+                     "VALUES(?, 'Main cash','cash',0,1)", (cid,))
+    if not has('job_roles'):
+        conn.execute('INSERT INTO job_roles(company_id,name) VALUES(?,?)', (cid, 'Staff'))
+    if not has('salary_packages'):
+        conn.execute('INSERT INTO salary_packages(company_id,name,basic,notes) '
+                     "VALUES(?, 'Standard package',0,'')", (cid,))
+    existing = {row['name'] for row in q(conn, 'SELECT name FROM roles WHERE company_id=?', (cid,))}
+    for seed in ROLE_SEEDS:
+        if seed[0] in existing:
+            continue
+        conn.execute(
+            'INSERT INTO roles(company_id,name,notes,is_system,is_owner,p_sell,p_buy,p_inv,'
+            'p_treasury,p_reports,p_settings,p_hr,p_acc,p_services,p_inst) '
+            'VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+            (cid, seed[0], seed[1], 1, seed[2]) + tuple(seed[3:]))
+    if not one(conn, "SELECT id FROM roles WHERE company_id=? AND is_owner=1", (cid,)):
+        owner_role_id(conn, cid)
+    conn.commit()
+
+
+def create_company(conn, name='', owner_user_id=0, currency='EGP', tax_percent=14,
+                   lang='en'):
+    """Create an empty tenant company and its standard bookkeeping skeleton."""
+    now = time.time()
+    cur = conn.execute(
+        'INSERT INTO company(name,platform,status,currency,tax_percent,lang,owner_user_id,'
+        'created_at) VALUES(?,?,?,?,?,?,?,?)',
+        ((name or 'Company')[:180], 0, 'pending', (currency or 'EGP')[:12],
+         float(tax_percent or 14), 'ar' if lang == 'ar' else 'en',
+         int(owner_user_id or 0), now))
+    cid = cur.lastrowid
+    seed_company_defaults(conn, cid)
+    if owner_user_id:
+        conn.execute('UPDATE company SET owner_user_id=? WHERE id=?',
+                     (int(owner_user_id), cid))
+    conn.commit()
+    return cid
 
 
 def seed(conn):
     """Insert sensible defaults for a brand new database (idempotent)."""
     from framework import hash_password
     if not one(conn, 'SELECT id FROM company WHERE id=1'):
-        conn.execute("INSERT INTO company(id,name,phone,address,currency,lang) "
-                     "VALUES(1,'','','','','ar')")
+        conn.execute("INSERT INTO company(id,name,platform,status,currency,lang) "
+                     "VALUES(1,'Sanadex Platform',1,'active','EGP','ar')")
+    conn.execute("UPDATE company SET platform=1, status='active' WHERE id=1")
+    conn.execute("UPDATE company SET name='Sanadex Platform' WHERE id=1 AND (name IS NULL OR name='')")
+    conn.execute("UPDATE company SET currency='EGP' WHERE (currency IS NULL OR currency='')")
     if not one(conn, 'SELECT id FROM users LIMIT 1'):
         password, generated = initial_admin_password()
-        conn.execute('INSERT INTO users(username,password,full_name,is_admin,active,created_at) '
-                     'VALUES(?,?,?,?,?,?)',
-                     ('admin', hash_password(password), 'Administrator', 1, 1, time.time()))
+        conn.execute('INSERT INTO users(username,password,full_name,is_admin,active,created_at,'
+                     'company_id,email_verified,phone_verified) VALUES(?,?,?,?,?,?,?,?,?)',
+                     ('admin', hash_password(password), 'Administrator', 1, 1, time.time(),
+                      1, 1, 1))
         _announce_initial_password(password, generated)
-    if not one(conn, 'SELECT id FROM accounts_chart LIMIT 1'):
-        for row in CHART_SEED:
-            conn.execute('INSERT INTO accounts_chart(code,name,name_en,parent_id,atype,is_group) '
-                         'VALUES(?,?,?,?,?,?)', row)
-    if not one(conn, 'SELECT id FROM price_tiers LIMIT 1'):
-        for name, pct in (('Retail', 0), ('Semi wholesale', 5), ('Wholesale', 10)):
-            conn.execute('INSERT INTO price_tiers(name,percent) VALUES(?,?)', (name, pct))
-    if not one(conn, 'SELECT id FROM stores LIMIT 1'):
-        conn.execute("INSERT INTO stores(name,location,active) VALUES('Main store','',1)")
-    if not one(conn, 'SELECT id FROM treasuries LIMIT 1'):
-        conn.execute("INSERT INTO treasuries(name,ttype,balance,active) VALUES('Main cash','cash',0,1)")
-    if not one(conn, 'SELECT id FROM job_roles LIMIT 1'):
-        conn.execute("INSERT INTO job_roles(name) VALUES('Staff')")
-    if not one(conn, 'SELECT id FROM salary_packages LIMIT 1'):
-        conn.execute("INSERT INTO salary_packages(name,basic,notes) VALUES('Standard package',0,'')")
-    if not one(conn, 'SELECT id FROM roles LIMIT 1'):
-        conn.execute('INSERT INTO roles(name,notes,is_system,p_sell,p_buy,p_inv,p_treasury,p_reports,'
-                     'p_settings,p_hr,p_acc,p_services,p_inst) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
-                     ('Administrator', 'Full access', 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1))
-    default_role_id(conn)
+    admin = one(conn, "SELECT id FROM users WHERE username='admin'")
+    if admin and not one(conn, 'SELECT id FROM users WHERE company_id=1 AND id=?', (admin['id'],)):
+        conn.execute('UPDATE users SET company_id=1 WHERE id=?', (admin['id'],))
+    seed_company_defaults(conn, 1)
+    conn.execute("UPDATE company SET owner_user_id=COALESCE(NULLIF(owner_user_id,0),"
+                 "(SELECT id FROM users WHERE is_admin=1 ORDER BY id LIMIT 1)) WHERE id=1")
     if not one(conn, 'SELECT id FROM app_meta WHERE k=?', ('schema_version',)):
-        conn.execute('INSERT INTO app_meta(k,v) VALUES(?,?)', ('schema_version', str(SCHEMA_VERSION)))
+        conn.execute('INSERT INTO app_meta(k,v) VALUES(?,?)',
+                     ('schema_version', str(SCHEMA_VERSION)))
+    else:
+        conn.execute("UPDATE app_meta SET v=? WHERE k='schema_version'", (str(SCHEMA_VERSION),))
     if not one(conn, 'SELECT id FROM app_meta WHERE k=?', ('installed_at',)):
         conn.execute('INSERT INTO app_meta(k,v) VALUES(?,?)', ('installed_at', str(time.time())))
+    if not one(conn, 'SELECT id FROM app_meta WHERE k=?', ('allow_signup',)):
+        conn.execute("INSERT INTO app_meta(k,v) VALUES('allow_signup','0')")
     conn.commit()
 
 
@@ -693,10 +1192,17 @@ def init_db():
             except Exception:
                 conn.rollback()
         migrate(conn)
+        backfill_tenancy(conn)
         seed(conn)
+        lock_legacy_shared_accounts(conn)
         _sync_pinned_admin_password(conn)
     finally:
         conn.close()
+    try:
+        import accounting
+        accounting.backfill_all()
+    except Exception as exc:
+        print(f'  Ledger backfill skipped: {exc}')
     return True
 
 
@@ -718,6 +1224,66 @@ def backup_files():
         rows.append({'name': name, 'size': st.st_size, 'mtime': st.st_mtime})
     rows.sort(key=lambda r: r['mtime'], reverse=True)
     return rows
+
+
+TENANT_EXPORT_EXCLUDE = {
+    'user_sessions', 'trial_claims', 'signup_guards', 'email_verifications',
+    'password_resets', 'phone_verifications', 'user_recovery_codes', 'rate_events',
+}
+TENANT_SECRET_COLUMNS = {
+    'company': {'gdrive_client_secret', 'gdrive_refresh_token', 'telegram_token'},
+    'users': {'password', 'totp_secret', 'signup_fingerprint', 'signup_ip'},
+}
+
+
+def export_tenant(company_id):
+    """Return (filename, zip bytes) containing only one tenant's business data.
+
+    This is deliberately not a copy of the raw SQLite file: that file contains
+    every company, plus password hashes and provider secrets.  Owners get a
+    portable, redacted export instead.  A platform administrator can still
+    take a full encrypted/offline SQLite backup.
+    """
+    cid = int(company_id or 0)
+    conn = connect()
+    company = one(conn, 'SELECT * FROM company WHERE id=?', (cid,)) or {}
+    if not company or company.get('platform'):
+        conn.close()
+        raise ValueError('not a tenant company')
+    tables = {}
+    for table in sorted(TENANT_TABLES):
+        if table in TENANT_EXPORT_EXCLUDE or table == 'company':
+            continue
+        try:
+            rows = q(conn, f'SELECT * FROM {table} WHERE company_id=?', (cid,))
+        except Exception:
+            rows = []
+        for column in TENANT_SECRET_COLUMNS.get(table, set()):
+            for row in rows:
+                row[column] = ''
+        tables[table] = rows
+    conn.close()
+    company_row = dict(company)
+    for column in TENANT_SECRET_COLUMNS['company']:
+        company_row[column] = ''
+    payload = {
+        'format': 'sanadex-tenant-backup',
+        'schema': SCHEMA_VERSION,
+        'exported_at': time.time(),
+        'company': company_row,
+        'tables': tables,
+    }
+    stamp = time.strftime('%Y%m%d-%H%M%S')
+    name = f'sanadex-company-{cid}-{stamp}.zip'
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, 'w', zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr('manifest.json', json.dumps(
+            {'format': payload['format'], 'schema': SCHEMA_VERSION,
+             'exported_at': payload['exported_at'], 'company_id': cid,
+             'tables': {table: len(rows) for table, rows in tables.items()}},
+            ensure_ascii=False, indent=2))
+        archive.writestr('data.json', json.dumps(payload, ensure_ascii=False, indent=1))
+    return name, buffer.getvalue()
 
 
 def backup_now(upload_to_drive=False):
@@ -808,5 +1374,3 @@ def restore_backup(path):
     finally:
         verify.close()
     return True
-
-

@@ -17,7 +17,7 @@
   {% endfor %}
 </div>
 
-{% if ask_demo %}
+{% if can('admin') and ask_demo and not has_demo %}
 <div class="card" style="margin-bottom:18px;border-inline-start:3px solid var(--accent)">
   <div class="card-body row between">
     <div>
@@ -26,6 +26,20 @@
     </div>
     <form method="post" action="{{ url_for('demo_load') }}">
       <button class="btn btn-primary btn-sm">{{ icon('plus')|safe }} {{ t('demo_load') }}</button>
+    </form>
+  </div>
+</div>
+{% endif %}
+{% if can('admin') and has_demo %}
+<div class="card" style="margin-bottom:18px;border-inline-start:3px solid var(--danger)">
+  <div class="card-body row between">
+    <div>
+      <b>{{ t('demo_data') }}</b>
+      <p class="tiny muted" style="margin:2px 0 0">{{ t('demo_hint') }}</p>
+    </div>
+    <form method="post" action="{{ url_for('demo_clear') }}"
+          data-confirm="{{ t('confirm_action') }}">
+      <button class="btn btn-danger btn-sm">{{ icon('trash')|safe }} {{ t('demo_clear') }}</button>
     </form>
   </div>
 </div>

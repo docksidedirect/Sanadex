@@ -14,8 +14,13 @@ SQL Server.
 1. ثبّت Python 3.10 أو أحدث.
 2. `pip install -r requirements.txt` (اختياري — النظام يعمل بدونه ويصدّر Excel بمحرّك داخلي).
 3. شغّل `run.bat` (ويندوز) أو `./run.sh` (لينكس/ماك) أو `python app.py`.
-4. افتح <http://localhost:8000> — الدخول الافتراضي `admin` / `admin123`
-   (غيّره فوراً من شاشة المستخدمين).
+4. افتح <http://localhost:8000> — أول تشغيل يطبع كلمة مرور عشوائية للمدير
+   `admin` (وتُكتب أيضاً في `ADMIN_PASSWORD.txt`). غيّرها فوراً من شاشة
+   المستخدمين ثم احذف الملف.
+
+> **للإنتاج:** اقرأ [`SECURITY.md`](SECURITY.md). يجب ضبط
+> `SANADEX_SECRET` و`SANADEX_LICENSE_SECRET` و`SANADEX_PUBLIC_URL`
+> و`SANADEX_FORCE_HTTPS=1`، وربط SMTP وTurnstile قبل فتح التسجيل الذاتي.
 
 المنفذ قابل للتغيير: `PORT=9000 python app.py`.
 
@@ -85,7 +90,10 @@ SQL Server.
 
 - **افتراضياً:** SQLite مدمجة (ملف `sanadex.db`) — صفر تثبيت، ونسخ احتياطي بسيط.
 - تُرقّى قاعدة بيانات `sahm.db` القديمة تلقائياً عند أول تشغيل (يُحتفظ بالبيانات).
-- **SQL Server:** عيّن متغيّرات البيئة قبل التشغيل:
+- **SQL Server (معاينة فقط):** عيّن متغيّرات البيئة قبل التشغيل. عزل المنشآت
+  الأمني في هذا الإصدار يعتمد على SQLite؛ جلسات المستخدمين العاديين على SQL
+  Server تُرفض بأمان حتى يُضاف ما يعادل Row-Level Security. الإنتاج الحالي على
+  SQLite.
 
 ```bat
 set SANADEX_DB=mssql
@@ -114,13 +122,17 @@ python app.py
 
 **نموذج الترخيص:**
 - **حساب المدير (admin): ترخيص دائم** — لا ينتهي، ولا يظهر له أي شريط تجربة.
-- **كل حساب جديد: تجربة 14 يوماً تبدأ فور إنشاء الحساب**، ويمكنه الدخول واستخدام
-  كل الوظائف مباشرة. عند الانتهاء تُعرض شاشة «انتهت الفترة التجريبية» (البيانات
-  سليمة) حتى يجدّد المدير الاشتراك.
+- **كل منشأة جديدة: تجربة 14 يوماً تبدأ بعد توثيق البريد الإلكتروني**، وكل منشأة
+  لها كتبها ودور «Owner» خاص بها. لا يبدأ الحساب قبل الضغط على رابط التفعيل.
+  عند الانتهاء تُعرض شاشة «انتهت الفترة التجريبية» (البيانات سليمة) حتى يجدّد
+  المدير الاشتراك.
 - **المولّد وشاشة الترخيص للمدير فقط**؛ لا يراها المستخدم العادي ولا يستطيع فتحها.
 - خطط الاشتراك في شاشة إنشاء الحساب: شهر 399، 3 أشهر 999، 6 أشهر 1799،
   سنة 2999، ومدى الحياة 4999 (بعملة المنشأة). اختيار الخطة يُسجَّل كطلب،
   والمدير يفعّلها بعد تأكيد الدفع.
+- التسجيل الذاتي يتطلب بريداً إلكترونياً حقيقياً (رابط تفعيل)، وتحققاً من
+  Turnstile، وكود تحقق للهاتف قبل أول فاتورة. يمكن للمدير تعطيله أو توثيق
+  هاتف منشأة يدوياً من شاشة الترخيص.
 - المدير من شاشة **الترخيص** يستطيع: تفعيل طلب، تجديد مدة (30/90/180/365 يوماً
   أو مدى الحياة)، منح ترخيص دائم، إلغاء الاشتراك، وتنزيل **ملف ترخيص** جاهز
   للمشاركة مع المستخدم.
@@ -196,6 +208,11 @@ python manage.py license           # حالة الترخيص / توليد وتف
 app.py            WSGI entry point + dispatch
 framework.py      micro WSGI framework (stdlib only)
 core.py           rendering, navigation, permissions, stock & cash primitives
+security.py       password policy, CSRF helpers, device fingerprints, TOTP, sessions
+accounts.py       tenant sign-up, e-mail/phone verification, account deletion
+mailer.py         SMTP activation/reset mail
+accounting.py     double-entry posting service, reversals and reconciliation
+views_auth.py     verification, password reset, 2FA, sessions, phone OTP
 crud.py           declarative CRUD engine + master-data screens
 views_main.py     auth, dashboard, settings, backups, Drive, search, audit, demo
 views_sales.py    invoices, payments, orders, conversion
@@ -221,6 +238,8 @@ tools/            developer helpers (smoke test, i18n check)
 
 ```
 python tests/test_e2e.py
+python tests/test_security.py
+python tests/test_ledger.py
 ```
 
 The suite logs in, exercises every module (invoices, cancel, payments, tiers,

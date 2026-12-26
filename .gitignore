@@ -46,6 +46,14 @@ data/
 shots/
 inspect/
 repro/
+mail-outbox/
+test-mail/
+test-backups/
+test-uploads/
+test-security-*/
+test-ledger-*/
+test-*.db
+test-*.db-*
 .edge/
 .edge-profile/
 

@@ -3,12 +3,13 @@
 import json
 import time
 
+import accounting
 import core
 from core import (T, audit, base_qty, can, compute_price, consume_batches, customer_tier_percent,
                   export_rows, flash, guard, money, next_number, one, q, render, scalar, today,
                   x, party_delta, treasury_delta, movement, add_batch, restore_batch,
                   scoped_stores, scoped_treasuries, default_store, default_treasury,
-                  active_offers, stock_of)
+                  active_offers, stock_of, require_phone)
 from db import ex
 from framework import redirect, router, url_for
 
@@ -72,6 +73,9 @@ def invoice_new(req):
 
 
 def invoice_save(req, itype):
+    blocked = require_phone(req)
+    if blocked:
+        return blocked
     conn = req.db
     company = req.company
     party_type = 'customer' if itype == 'sale' else 'supplier'
@@ -199,6 +203,7 @@ def invoice_save(req, itype):
                     flash(req, T(req, 'credit_limit_warning',
                                  name=core.party_name(conn, 'customer', party_id),
                                  limit=core.money(limit)), 'warning')
+    accounting.post_invoice(conn, invoice_id)
     audit(req, 'create', 'invoices', invoice_id, f'{number} {net}')
     flash(req, T(req, 'invoice_saved', number=number), 'success')
     return redirect(url_for('invoice_print', iid=invoice_id), req)
@@ -300,6 +305,13 @@ def invoice_cancel(req, iid):
     if not invoice:
         return core.not_found()
     if invoice['status'] != 'cancelled':
+        payments = scalar(req.db, 'SELECT COUNT(*) c FROM vouchers WHERE party_type=? '
+                                  'AND party_id=? AND note LIKE ?',
+                          (invoice['party_type'], invoice['party_id'],
+                           f"%{invoice['number']}%"))
+        if payments:
+            flash(req, T(req, 'invoice_has_payments'), 'danger')
+            return redirect(url_for('invoice_view', iid=iid), req)
         sign = 1 if invoice['itype'] == 'sale' else -1
         for line in q(req.db, 'SELECT * FROM invoice_items WHERE invoice_id=?', (iid,)):
             base = base_qty(req.db, line['unit_id'], line['qty'])
@@ -317,8 +329,10 @@ def invoice_cancel(req, iid):
         if invoice['party_id']:
             party_delta(req.db, invoice['party_type'], invoice['party_id'],
                         -(invoice['net'] - invoice['paid']))
+        accounting.reverse_invoice(req.db, iid, req.user['id'])
         ex(req.db, "UPDATE invoices SET status='cancelled' WHERE id=?", (iid,))
-        audit(req, 'update', 'invoices', iid, 'cancelled')
+        audit(req, 'update', 'invoices', iid,
+              f"cancelled {invoice['number']} net={invoice['net']} paid={invoice['paid']}")
         flash(req, T(req, 'invoice_cancelled'), 'warning')
     return redirect(url_for('sale_invoices' if invoice['itype'] == 'sale' else 'purchase_invoices'), req)
 
@@ -350,6 +364,7 @@ def invoice_pay(req, iid):
                     f"{T(req, 'invoice')} {invoice['number']}", req.user['id'], time.time()))
     treasury_delta(req.db, treasury_id, sign * amount)
     party_delta(req.db, invoice['party_type'], invoice['party_id'], -sign * amount)
+    accounting.post_voucher(req.db, voucher_id)
     paid = round(core.safe_float(invoice['paid']) + amount, 2)
     status = 'paid' if paid >= core.safe_float(invoice['net']) - 0.005 else 'partial'
     ex(req.db, 'UPDATE invoices SET paid=?, status=? WHERE id=?', (paid, status, iid))
@@ -460,6 +475,9 @@ def order_convert(req, oid):
     blocked = guard(req, 'p_sell' if order['otype'] == 'sale' else 'p_buy')
     if blocked:
         return blocked
+    blocked = require_phone(req)
+    if blocked:
+        return blocked
     if order.get('invoice_id'):
         existing = one(req.db, 'SELECT id, number FROM invoices WHERE id=?', (order['invoice_id'],))
         if existing:
@@ -497,6 +515,7 @@ def order_convert(req, oid):
             consume_batches(req.db, line['item_id'], store_id, base)
     if order['party_id']:
         party_delta(req.db, 'customer' if itype == 'sale' else 'supplier', order['party_id'], subtotal)
+    accounting.post_invoice(req.db, invoice_id)
     ex(req.db, "UPDATE doc_orders SET status='done', invoice_id=? WHERE id=?", (invoice_id, oid))
     audit(req, 'create', 'invoices', invoice_id, f'from order {order["number"]}')
     flash(req, T(req, 'invoice_saved', number=number), 'success')
