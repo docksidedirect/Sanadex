@@ -217,6 +217,25 @@ def rows(sql, args=()):
         c.close()
 
 
+TOTP_SECRETS = {}
+
+
+def enroll_2fa(client, username, password):
+    """Complete the mandatory first-login 2FA enrollment."""
+    client.get('/security')
+    client.post('/security', {'action': 'start', 'current_password': password})
+    client.get('/security')
+    _status, _headers, body = client.get('/security')
+    match = re.search(r'<div class="totp-secret"[^>]*>([^<]+)</div>', body)
+    setup = match.group(1).strip() if match else ''
+    if not setup:
+        return False
+    status, _headers, _body = client.post('/security', {
+        'action': 'confirm', 'totp_code': security_lib.totp_at(setup)})
+    TOTP_SECRETS[username] = setup
+    return status.startswith('302')
+
+
 def value(sql, args=(), default=0):
     c = conn()
     try:
@@ -900,6 +919,10 @@ check('limited user can sign in', status.startswith('302'), status)
 seller.get('/profile')
 seller.post('/profile', {'full_name': 'Seller One', 'lang': 'ar',
                          'current_password': 'SellerPass123', 'new_password': 'SellerNew123'})
+s, h, b = seller.get('/customers')
+check('admin-created staff is forced to enroll 2FA',
+      s.startswith('302') and '/security' in h.get('Location', ''), (s, h.get('Location')))
+check('seller 2FA enrollment succeeds', enroll_2fa(seller, 'seller', 'SellerNew123'))
 status, headers, body = seller.get('/customers')
 check('limited user reaches sales screens', status.startswith('200'), status)
 status, headers, body = seller.get('/items')
@@ -961,7 +984,14 @@ check('expired page keeps the data safe message', 'البيانات محفوظة
 status, headers, body = seller.post('/logout')
 check('expired user can still sign out', status.startswith('302'), status)
 seller.get('/login')
-seller.post('/login', {'username': 'seller', 'password': 'SellerNew123'})
+status, headers, body = seller.post('/login', {'username': 'seller', 'password': 'SellerNew123'})
+check('seller login now asks for the 2FA code',
+      status.startswith('200') and 'totp_code' in body, (status, body[:200]))
+seller.get('/login')
+status, headers, body = seller.post('/login', {
+    'stage': '2fa', 'username': 'seller',
+    'totp_code': security_lib.totp_at(TOTP_SECRETS['seller'])})
+check('seller completes 2FA login', status.startswith('302'), (status, body[:200]))
 status, headers, body = seller.get('/')
 check('expired user is still blocked after re-login', status.startswith('403'), status)
 
@@ -1060,6 +1090,12 @@ check('new account can sign in immediately', status.startswith('302'), status)
 new_state = license_module.user_state(conn(), row("SELECT * FROM users WHERE username='cashier1'"))
 check('new account has a 14-day trial', new_state['state'] == 'trial' and new_state['days_left'] == 14,
       new_state)
+status, headers, body = new_client.get('/items')
+check('new sign-up owner is forced to enroll 2FA',
+      status.startswith('302') and '/security' in headers.get('Location', ''),
+      (status, headers.get('Location')))
+check('new sign-up owner 2FA enrollment succeeds',
+      enroll_2fa(new_client, 'cashier1', 'StrongPass123'))
 status, headers, body = new_client.get('/items')
 check('new account can use the features', status.startswith('200'), status)
 status, headers, body = new_client.get('/license')

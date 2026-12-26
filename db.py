@@ -89,6 +89,7 @@ TABLES = {
         ('signup_ip', 'str', ''), ('legacy_shared', 'int', 0),
         ('password_changed_at', 'ts', 0), ('last_ip', 'str', ''),
         ('requested_plan', 'str', ''),
+        ('require_2fa', 'int', 0),
     ],
     'stores': [('name', 'str', ''), ('location', 'str', ''), ('phone', 'str', ''),
                ('manager', 'str', ''), ('active', 'int', 1)],

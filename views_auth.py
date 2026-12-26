@@ -185,6 +185,9 @@ def security_page(req):
                     or not _second_factor_ok(req.db, user, req.f('totp_code')):
                 flash(req, T(req, 'totp_invalid'), 'danger')
             elif action == 'disable':
+                if user.get('require_2fa') and not user.get('is_admin'):
+                    flash(req, T(req, 'must_enable_2fa'), 'warning')
+                    return redirect(url_for('security'), req)
                 ex(req.db, 'UPDATE users SET totp_secret=?, totp_enabled=0 WHERE id=?',
                    ('', user['id']))
                 ex(req.db, 'DELETE FROM user_recovery_codes WHERE user_id=?', (user['id'],))
@@ -220,7 +223,8 @@ def security_page(req):
                   generated_codes=generated,
                   sessions=security.session_rows(req.db, user['id']),
                   current_hash=current_hash,
-                  totp_enabled=bool(user.get('totp_enabled')))
+                  totp_enabled=bool(user.get('totp_enabled')),
+                  require_2fa=bool(user.get('require_2fa')))
 
 
 # --------------------------------------------------------------------------- #

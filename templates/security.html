@@ -14,6 +14,11 @@
         </div>
       </div>
       <div class="card-body">
+        {% if require_2fa and not totp_enabled %}
+        <div class="flash warning" style="margin-bottom:12px">
+          <div><b>{{ t('must_enable_2fa') }}</b></div>
+        </div>
+        {% endif %}
         {% if generated_codes %}
         <div class="flash warning" style="margin-bottom:12px">
           <div><b>{{ t('recovery_codes') }}</b><br>{{ t('recovery_codes_hint') }}</div>
@@ -24,6 +29,7 @@
         {% endif %}
         {% if totp_enabled %}
         <p class="tiny muted">{{ t('two_factor_on_hint') }}</p>
+        {% if not require_2fa %}
         <form method="post" action="{{ url_for('security') }}" class="stack" style="margin-top:12px">
           <input type="hidden" name="action" value="disable">
           <div class="field"><label class="label" for="disable_password">{{ t('current_password') }}</label>
@@ -35,6 +41,7 @@
           <button class="btn btn-danger" type="submit">{{ t('disable_two_factor') }}</button>
         </form>
         <hr class="hr">
+        {% endif %}
         <form method="post" action="{{ url_for('security') }}" class="row">
           <input type="hidden" name="action" value="regenerate">
           <input class="input" type="password" name="current_password" placeholder="{{ t('current_password') }}"

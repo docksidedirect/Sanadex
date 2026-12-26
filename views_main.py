@@ -985,11 +985,11 @@ def signup(req):
                 user_id = x(req.db, 'INSERT INTO users(username,password,full_name,phone,email,'
                                     'email_norm,phone_norm,role_id,company_id,is_admin,active,'
                                     'email_verified,phone_verified,lang,created_at,trial_started,'
-                                    'requested_plan,notes) '
-                                    'VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                                    'requested_plan,require_2fa,notes) '
+                                    'VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
                             (username, hash_password(password), full_name, phone, email,
                              email_norm, phone_norm, role_id, company_id, 0, 0, 0, 0, '',
-                             now, 0, selected_plan, 'signup'))
+                             now, 0, selected_plan, 1, 'signup'))
             except Exception:
                 accounts.delete_company_and_data(req.db, company_id)
                 error = T(req, 'signup_username_taken')

@@ -347,6 +347,15 @@ def application(environ, start_response):
                                                          '/uploads/'))):
                     core.flash(req, core.T(req, 'must_change_password'), 'warning')
                     response = redirect(url_for('profile'), req)
+                if response is None and req.user.get('require_2fa') \
+                        and not req.user.get('totp_enabled') \
+                        and not req.user.get('must_change_password') \
+                        and not req.user.get('is_admin') \
+                        and not (req.path in ('/profile', '/logout', '/security', '/login')
+                                 or req.path.startswith(('/lang/', '/theme/', '/static/',
+                                                         '/uploads/'))):
+                    core.flash(req, core.T(req, 'must_enable_2fa'), 'warning')
+                    response = redirect(url_for('security'), req)
             if not _same_origin(req):
                 response = Response('<!doctype html><meta charset="utf-8"><title>403</title>'
                                     '<div style="font:15px system-ui;padding:40px">'

@@ -123,6 +123,23 @@ def signup(client, username, email, phone, password='StrongPass123', plan='trial
         'password': password, 'password2': password, 'plan': plan,
         'cf-turnstile-response': 'ok', 'website': ''})
 
+TOTP_SECRETS = {}
+
+def enroll_2fa(client, username, password):
+    """Complete the forced first-login 2FA enrollment through the real UI."""
+    client.get('/security')
+    s, h, b = client.post('/security', {'action': 'start', 'current_password': password})
+    client.get('/security')
+    s, h, b = client.get('/security')
+    m = re.search(r'<div class="totp-secret"[^>]*>([^<]+)</div>', b)
+    setup = m.group(1).strip() if m else ''
+    if not setup:
+        return False
+    s, h, b = client.post('/security', {'action': 'confirm',
+                                       'totp_code': security.totp_at(setup)})
+    TOTP_SECRETS[username] = setup
+    return s.startswith('302')
+
 # Owner 1
 c1 = Client('OwnerOne/1.0', '127.0.0.1')
 s, h, b = signup(c1, 'ownerone', 'owner1@example.com', '01011111111')
@@ -133,6 +150,16 @@ c1.get('/login')
 s, h, b = c1.post('/login', {'username': 'ownerone', 'password': 'StrongPass123'})
 check('owner1 login', s.startswith('302'), (s, b[:200]))
 c1.get('/')
+s, h, b = c1.get('/items')
+check('new owner is forced to enroll 2FA',
+      s.startswith('302') and '/security' in h.get('Location', ''), (s, h.get('Location')))
+check('owner1 2FA enrollment succeeds', enroll_2fa(c1, 'ownerone', 'StrongPass123'))
+conn = db.connect()
+enabled1 = db.scalar(conn, "SELECT totp_enabled FROM users WHERE username='ownerone'")
+require1 = db.scalar(conn, "SELECT require_2fa FROM users WHERE username='ownerone'")
+conn.close()
+check('owner1 is enrolled and flagged as 2FA-required',
+      int(enabled1 or 0) == 1 and int(require1 or 0) == 1, (enabled1, require1))
 
 # Owner 2
 c2 = Client('OwnerTwo/1.0', '127.0.0.2')
@@ -144,6 +171,10 @@ c2.get('/login')
 s, h, b = c2.post('/login', {'username': 'ownertwo', 'password': 'StrongPass123'})
 check('owner2 login', s.startswith('302'), (s, b[:200]))
 c2.get('/')
+s, h, b = c2.get('/items')
+check('second new owner is also forced to enroll 2FA',
+      s.startswith('302') and '/security' in h.get('Location', ''), (s, h.get('Location')))
+check('owner2 2FA enrollment succeeds', enroll_2fa(c2, 'ownertwo', 'StrongPass123'))
 
 # weak password
 c3 = Client('Weak/1.0', '127.0.0.3')
@@ -198,6 +229,10 @@ s, h, b = cash.post('/profile', {'full_name': 'Cashier One', 'lang': 'en',
                                  'new_password': 'CashierNew123'})
 check('cashier password changed', s.startswith('302'), (s, b[:200]))
 s, h, b = cash.get('/invoices/sale')
+check('new staff is forced to enroll 2FA',
+      s.startswith('302') and '/security' in h.get('Location', ''), (s, h.get('Location')))
+check('cashier 2FA enrollment succeeds', enroll_2fa(cash, 'cashier1', 'CashierNew123'))
+s, h, b = cash.get('/invoices/sale')
 check('cashier can view sales', s.startswith('200'), s)
 s, h, b = cash.get('/users')
 check('cashier cannot open users', s.startswith('403'), s)
@@ -240,28 +275,8 @@ company_verified = db.scalar(conn, "SELECT phone_verified FROM company WHERE id=
 conn.close()
 check('company phone marked verified', int(company_verified or 0) == 1, company_verified)
 
-# 2FA enable + login
-c1.get('/security')
-s, h, b = c1.post('/security', {'action': 'start', 'current_password': 'StrongPass123'})
-check('2FA start', s.startswith('302'), (s, b[:200]))
-c1.get('/security')
-s, h, b = c1.get('/security')
-conn = db.connect()
-secret = db.scalar(conn, 'SELECT totp_secret FROM users WHERE id=?', (owner1['id'],))
-conn.close()
-# setup secret lives only in session until confirmed
-m = re.search(r'<div class="totp-secret"[^>]*>([^<]+)</div>', b)
-setup = m.group(1).strip() if m else ''
-check('2FA setup secret shown', len(setup) >= 16, setup[:40])
-code = security.totp_at(setup)
-s, h, b = c1.post('/security', {'action': 'confirm', 'totp_code': code})
-check('2FA confirm', s.startswith('302'), (s, b[:200]))
-conn = db.connect()
-enabled = db.scalar(conn, 'SELECT totp_enabled FROM users WHERE id=?', (owner1['id'],))
-secret = db.scalar(conn, 'SELECT totp_secret FROM users WHERE id=?', (owner1['id'],))
-conn.close()
-check('2FA enabled in DB', int(enabled or 0) == 1 and bool(secret), (enabled, bool(secret)))
-# logout and login with 2FA
+# 2FA login challenge for an already-enrolled new owner
+secret = TOTP_SECRETS['ownerone']
 old_cookie = c1.cookie
 c1.post('/logout')
 c1.get('/login')
@@ -292,7 +307,12 @@ s, h, b = cash2.post('/reset-password/' + reset_token, {
 check('password reset saves', s.startswith('302'), (s, b[:200]))
 cash2.get('/login')
 s, h, b = cash2.post('/login', {'username': 'cashier1', 'password': 'CashierReset123'})
-check('cashier logs in with reset password', s.startswith('302'), (s, b[:200]))
+check('cashier password reset still requires 2FA',
+      s.startswith('200') and 'totp_code' in b and 'stage' in b, (s, b[:200]))
+cash2.get('/login')
+s, h, b = cash2.post('/login', {'stage': '2fa', 'username': 'cashier1',
+                               'totp_code': security.totp_at(TOTP_SECRETS['cashier1'])})
+check('cashier completes 2FA after password reset', s.startswith('302'), (s, b[:200]))
 
 # Admin deletes owner2 and company/data
 admin.get('/license')
@@ -317,7 +337,8 @@ manual_company = db.one(conn, 'SELECT * FROM company WHERE id=?', (manual['compa
 conn.close()
 check('platform admin can onboard a tenant manually',
       s.startswith('302') and manual and manual['active'] == 1 and
-      manual['email_verified'] == 1 and manual_company and manual_company['owner_user_id'] == manual['id'],
+      manual['email_verified'] == 1 and manual['require_2fa'] == 1 and manual_company and
+      manual_company['owner_user_id'] == manual['id'],
       (s, manual, manual_company))
 
 # A second platform admin can be removed by the first one immediately

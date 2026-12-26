@@ -120,10 +120,10 @@ def create_tenant_owner(conn, company_name, full_name, username, email, phone, p
         user_id = _db.x(
             conn, 'INSERT INTO users(username,password,full_name,phone,email,email_norm,'
                   'phone_norm,role_id,company_id,is_admin,active,email_verified,phone_verified,'
-                  'lang,created_at,trial_started,must_change_password,notes) '
-                  'VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                  'lang,created_at,trial_started,must_change_password,require_2fa,notes) '
+                  'VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
             (username, hash_password(password), full_name, phone, email_norm, email_norm,
-             phone_norm, role_id, company_id, 0, 1, 1, 0, 'ar', now, now, 1,
+             phone_norm, role_id, company_id, 0, 1, 1, 0, 'ar', now, now, 1, 1,
              'manual onboarding'))
         _db.ex(conn, 'UPDATE company SET owner_user_id=?, status=?, trial_started=?, '
                      'trial_end=? WHERE id=?',

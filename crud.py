@@ -469,6 +469,7 @@ def users_before_save(req, data, row):
     data['trial_started'] = 0
     data['email_verified'] = 1
     data['phone_verified'] = 0
+    data['require_2fa'] = 1
     data['legacy_shared'] = 0
     if data.get('email') and not data.get('email_norm'):
         data['email_norm'] = ''

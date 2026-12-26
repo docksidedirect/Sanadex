@@ -36,6 +36,11 @@ setting the required secrets first**.
    manually". Invoices cannot be saved before the company phone is verified.
 5. **Company owners get a company-only backup export.** The full SQLite file
    and Google Drive configuration remain platform-admin-only.
+6. **New users must enroll 2FA at first login.** Accounts created after this
+   release (company owners and staff) are flagged `require_2fa=1`; they must
+   add the key to an authenticator app and confirm a code before using the
+   application. The existing platform admin and pre-existing accounts are not
+   affected.
 
 > **Engine note:** tenant isolation is enforced by SQLite connection-scoped
 > views. SQL Server (`SANADEX_DB=mssql`) is deliberately fail-closed for normal

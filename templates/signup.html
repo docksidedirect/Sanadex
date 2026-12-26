@@ -37,6 +37,7 @@
         <div class="card-body">
           <h2>{{ t('signup_title') }}</h2>
           <p class="sub">{{ t('signup_hint') }}</p>
+          <p class="tiny muted">{{ t('signup_2fa_hint') }}</p>
 
           {% if not allowed %}
           <div class="flash warning">{{ icon('info')|safe }}<div>{{ t(reason or 'signup_disabled') if reason else t('signup_disabled') }}</div></div>
