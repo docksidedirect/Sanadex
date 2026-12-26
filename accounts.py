@@ -69,6 +69,17 @@ def claim_exists(conn, kind, value_hash, exclude_user_id=0):
     return bool(row)
 
 
+def release_orphan_claims(conn):
+    """Drop e-mail/phone claims whose user no longer exists.
+
+    Deleting a test account must free its identity again.  Claims are tied to
+    users, so a claim without a user is always an orphan and must never block a
+    legitimate future sign-up.
+    """
+    conn.execute('DELETE FROM trial_claims WHERE user_id NOT IN (SELECT id FROM users)')
+    conn.commit()
+
+
 def create_tenant_owner(conn, company_name, full_name, username, email, phone, password):
     """Create a company plus its first Owner from the platform admin console/CLI.
 
@@ -95,6 +106,7 @@ def create_tenant_owner(conn, company_name, full_name, username, email, phone, p
         raise ValueError('email_invalid')
     if not phone_norm:
         raise ValueError('phone_invalid')
+    release_orphan_claims(conn)
     problem = password_problem(password or '', username, email_norm)
     if problem:
         raise ValueError(problem)

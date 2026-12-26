@@ -9,6 +9,7 @@ import os
 import time
 
 import accounting
+import accounts
 import core
 import db
 import i18n
@@ -452,9 +453,22 @@ def tier_before_save(req, data, row):
 def deny_admin_user_delete(req, row):
     if row['id'] == (req.user or {}).get('id'):
         return T(req, 'cannot_delete_self')
-    if row.get('username') == 'admin':
+    if row.get('is_admin') or row.get('username') == 'admin':
         return T(req, 'cannot_delete_admin')
     return None
+
+
+def users_after_delete(req, row):
+    """Users-page deletion must use the account lifecycle service.
+
+    The generic CRUD delete only removes the users row.  For a tenant owner that
+    would leave the company, claims, sessions and all business data orphaned;
+    for staff it would leave trial claims behind and permanently block the
+    e-mail/phone from signing up again.  The platform admin still has the
+    Licence screen for deleting other platform admins.
+    """
+    if not row.get('is_admin'):
+        accounts.delete_user(req.db, row['id'], purge_company=True)
 
 
 def users_before_save(req, data, row):
@@ -881,4 +895,5 @@ Crud('users', 'users', 'users', [
      L('store_id', 'assigned_store', fmt=f_lookup('stores', 'store_id')),
      L('is_admin', 'is_admin', fmt=f_bool('is_admin')), L('active', 'active', fmt=f_active('active'))],
     perm='admin', subtitle='users_sub', search=['username', 'full_name', 'phone'], icon='users',
-    delete_guard=deny_admin_user_delete, before_save=users_before_save)
+    delete_guard=deny_admin_user_delete, before_save=users_before_save,
+    after_delete=users_after_delete)

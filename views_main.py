@@ -943,6 +943,7 @@ def signup(req):
         confirm = req.f('password2') or ''
         email_norm = security.normalise_email(email)
         phone_norm = security.normalise_phone(phone)
+        accounts.release_orphan_claims(req.db)
         if not re.match(r'^[a-z0-9_.-]{3,32}$', username):
             error = T(req, 'signup_username_invalid')
         elif len(full_name) < 2:
@@ -966,6 +967,12 @@ def signup(req):
             error = T(req, 'signup_email_taken')
         if not error and one(req.db, 'SELECT id FROM users WHERE phone_norm=? OR phone=?',
                              (phone_norm, phone_norm)):
+            error = T(req, 'signup_phone_taken')
+        if not error and accounts.claim_exists(
+                req.db, 'email', accounts.email_claim_hash(email_norm)):
+            error = T(req, 'signup_email_taken')
+        if not error and accounts.claim_exists(
+                req.db, 'phone', accounts.phone_claim_hash(phone_norm)):
             error = T(req, 'signup_phone_taken')
         fingerprint = security.device_fingerprint(req)
         if not error:
@@ -1002,7 +1009,7 @@ def signup(req):
                     req.db, company_id, user_id, 'phone', accounts.phone_claim_hash(phone_norm))
                 if not phone_ok:
                     accounts.delete_company_and_data(req.db, company_id)
-                    error = T(req, 'signup_email_taken')
+                    error = T(req, 'signup_phone_taken')
                 else:
                     ex(req.db, 'INSERT INTO signup_guards(user_id,company_id,fingerprint,'
                                'device_id,ip,ip_prefix,user_agent,accept_language,created_at) '

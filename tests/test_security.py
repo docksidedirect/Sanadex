@@ -341,6 +341,37 @@ check('platform admin can onboard a tenant manually',
       manual_company['owner_user_id'] == manual['id'],
       (s, manual, manual_company))
 
+# Deleting a tenant from the Users page must purge its company and claims
+manual_company_id = manual_company['id'] if manual_company else 0
+admin.get('/users')
+s, h, b = admin.post(f"/users/{manual['id']}/delete")
+conn = db.connect()
+manual_user_gone = db.scalar(conn, 'SELECT COUNT(*) FROM users WHERE id=?', (manual['id'],))
+manual_company_gone = db.scalar(conn, 'SELECT COUNT(*) FROM company WHERE id=?',
+                                (manual_company_id,))
+manual_claims_gone = db.scalar(conn, 'SELECT COUNT(*) FROM trial_claims WHERE user_id=?',
+                               (manual['id'],))
+conn.close()
+check('Users-page delete purges owner company and claims',
+      s.startswith('302') and manual_user_gone == 0 and manual_company_gone == 0 and
+      manual_claims_gone == 0,
+      (s, manual_user_gone, manual_company_gone, manual_claims_gone))
+
+# A claim whose user no longer exists is an orphan and is released before sign-up
+conn = db.connect()
+orphan_id = db.x(conn, 'INSERT INTO trial_claims(company_id,user_id,kind,value_hash,'
+                       'verified_at,created_at) VALUES(?,?,?,?,?,?)',
+                 (1, 999999, 'email', 'orphan-test-hash', 0, time.time()))
+conn.close()
+import accounts  # noqa: E402
+conn = db.connect()
+accounts.release_orphan_claims(conn)
+conn.close()
+conn = db.connect()
+orphan_gone = db.scalar(conn, 'SELECT COUNT(*) FROM trial_claims WHERE id=?', (orphan_id,))
+conn.close()
+check('deleted-user claims are released as orphans', orphan_gone == 0, orphan_gone)
+
 # A second platform admin can be removed by the first one immediately
 from framework import hash_password
 conn = db.connect()
