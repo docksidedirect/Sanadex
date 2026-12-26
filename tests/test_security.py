@@ -193,12 +193,21 @@ c5 = Client('DupPhone/1.0', '127.0.0.5')
 s, h, b = signup(c5, 'dupphone', 'dupphone@example.com', '01011111111')
 conn = db.connect(); dup = db.scalar(conn, "SELECT COUNT(*) FROM users WHERE username='dupphone'"); conn.close()
 check('duplicate phone rejected', dup == 0 and not s.startswith('302'), (s, dup))
-# same device after verified trial
+# same device after verified trial, with the device cookie cleared
 cdev = Client('OwnerOne/1.0', '127.0.0.1')
-cdev.cookie = c1.cookie_value('sanadex_device')
 s, h, b = signup(cdev, 'deviceprobe', 'device@example.com', '01055555555')
 conn = db.connect(); dup = db.scalar(conn, "SELECT COUNT(*) FROM users WHERE username='deviceprobe'"); conn.close()
-check('same device trial blocked', dup == 0 and not s.startswith('302'), (s, dup))
+check('cookie-cleared device trial blocked', dup == 0 and not s.startswith('302'), (s, dup))
+check('refused trial shows the required message',
+      'A free trial has already been used from this device' in b or
+      'تم استخدام التجربة المجانية من هذا الجهاز بالفعل' in b, b[:400])
+conn = db.connect()
+refused = db.one(conn, "SELECT * FROM signup_guards WHERE reason='trial_already_used' "
+                       "ORDER BY id DESC LIMIT 1")
+conn.close()
+check('refused trial attempt is recorded with fingerprint and reason',
+      refused and refused['fingerprint'] and refused['reason'] == 'trial_already_used' and
+      refused['user_id'] == 0, refused)
 
 # Owner1 creates cashier
 conn = db.connect()
@@ -371,6 +380,25 @@ conn = db.connect()
 orphan_gone = db.scalar(conn, 'SELECT COUNT(*) FROM trial_claims WHERE id=?', (orphan_id,))
 conn.close()
 check('deleted-user claims are released as orphans', orphan_gone == 0, orphan_gone)
+
+# Existing guard rows are re-keyed from stored UA, language and /24 prefix
+conn = db.connect()
+conn.execute("DELETE FROM app_meta WHERE k='signup_fingerprint_v2'")
+legacy_guard_id = db.x(
+    conn, 'INSERT INTO signup_guards(company_id,user_id,fingerprint,device_id,ip,'
+          'ip_prefix,user_agent,accept_language,created_at,reason) '
+          'VALUES(?,?,?,?,?,?,?,?,?,?)',
+    (0, 0, 'legacy-cookie-dependent-hash', 'old-cookie-device',
+     '203.0.113.10', '203.0.113.0/24', 'OldBrowser/1.0', 'en-GB', time.time(), 'legacy'))
+conn.close()
+conn = db.connect()
+db.rekey_signup_guards(conn)
+rekeyed = db.one(conn, 'SELECT * FROM signup_guards WHERE id=?', (legacy_guard_id,))
+conn.close()
+check('legacy signup guard fingerprint is re-keyed without the cookie',
+      rekeyed and rekeyed['fingerprint'] ==
+      security.signup_fingerprint('OldBrowser/1.0', 'en-GB', '203.0.113.0/24'),
+      rekeyed)
 
 # A second platform admin can be removed by the first one immediately
 from framework import hash_password

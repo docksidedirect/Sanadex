@@ -9,7 +9,7 @@ setting the required secrets first**.
 | Audit item | Fix |
 | --- | --- |
 | F1 — every sign-up shared one company | Each sign-up creates its own company, owner role and seeded chart/stores/treasuries. Every query is scoped by the session's company at the DB-connection layer. By-id access to another company returns 404. |
-| F2 — trial restarts | Email must be verified before login/trial start; e-mail and phone are unique; a signed device cookie + UA/language/IP fingerprint is recorded; sign-up is limited to 3/day per address (10/hour); Turnstile is required; passwords are 10+ chars, letter+digit, and checked against 10,000 known passwords. |
+| F2 — trial restarts | Email must be verified before login/trial start; e-mail and phone are unique; a cookie-independent trial fingerprint (HMAC of User-Agent, Accept-Language and /24 IP prefix) blocks a trial signup when a stored guard shows a trial started from it in the last 30 days; refused attempts are recorded with their reason; paid-plan requests stay on admin review and manual company creation is the override; sign-up is limited to 3/day per address (10/hour); Turnstile is required; passwords are 10+ chars, letter+digit, and checked against 10,000 known passwords. |
 | F3 — ledger never posted | Invoices, payments, receipts, payroll, damages, withdrawals, credit notes, opening/adjusting stock and service collections write balanced double-entry journals. Cancellation reverses the journal; the trial balance, P&L, balance sheet and cash-flow statement read the ledger; a reconciliation screen compares ledger vs operational balances. |
 | F4 — new owner had no keys | Sign-up creates an Owner role. Owner can add staff, manage roles, settings and company backups. Settings are owner-only. New staff have a temporary password that must be changed on first login. |
 | F5 — CSRF / CSP / headers | Every POST gets a per-session CSRF token (missing/invalid → HTTP 419), a nonce-based CSP, `default-src 'self'`, includeSubDomains HSTS, COOP/CORP, no product name in the `Server` header. |
@@ -41,6 +41,12 @@ setting the required secrets first**.
    add the key to an authenticator app and confirm a code before using the
    application. The existing platform admin and pre-existing accounts are not
    affected.
+7. **The trial fingerprint ignores the device cookie.** Clearing the cookie no
+   longer creates a fresh trial. The gate hashes only the User-Agent,
+   Accept-Language and /24 IP prefix, uses a 30-day looked-back window, applies
+   to trial-plan signups only and records refused attempts in
+   `signup_guards.reason`. Existing guard rows are automatically re-keyed from
+   their stored request fields on upgrade.
 
 > **Engine note:** tenant isolation is enforced by SQLite connection-scoped
 > views. SQL Server (`SANADEX_DB=mssql`) is deliberately fail-closed for normal

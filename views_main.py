@@ -975,14 +975,25 @@ def signup(req):
                 req.db, 'phone', accounts.phone_claim_hash(phone_norm)):
             error = T(req, 'signup_phone_taken')
         fingerprint = security.device_fingerprint(req)
+        now = time.time()
         if not error:
-            used = one(req.db, 'SELECT sg.id FROM signup_guards sg JOIN users u '
-                               'ON u.id=sg.user_id WHERE sg.fingerprint=? AND u.active=1 '
-                               'AND u.email_verified=1 LIMIT 1', (fingerprint,))
+            used = None
+            if selected_plan == 'trial':
+                used = one(req.db, 'SELECT sg.id FROM signup_guards sg '
+                                   'JOIN users u ON u.id=sg.user_id '
+                                   'WHERE sg.fingerprint=? AND u.trial_started>=? '
+                                   'AND u.trial_started>0 LIMIT 1',
+                           (fingerprint, now - 30 * 86400))
             if used:
                 error = T(req, 'device_trial_used')
+                ex(req.db, 'INSERT INTO signup_guards(user_id,company_id,fingerprint,'
+                           'device_id,ip,ip_prefix,user_agent,accept_language,created_at,reason) '
+                           'VALUES(?,?,?,?,?,?,?,?,?,?)',
+                   (0, 0, fingerprint, req.device_id, ip[:80], security.ip_prefix(ip),
+                    (req.environ.get('HTTP_USER_AGENT') or '')[:300],
+                    (req.environ.get('HTTP_ACCEPT_LANGUAGE') or '')[:120], now,
+                    'trial_already_used'))
         if not error:
-            now = time.time()
             company_id = db.create_company(
                 req.db, name=(full_name[:120] + ' Company'), currency='EGP',
                 tax_percent=14, lang=current_lang(req))
@@ -1012,12 +1023,13 @@ def signup(req):
                     error = T(req, 'signup_phone_taken')
                 else:
                     ex(req.db, 'INSERT INTO signup_guards(user_id,company_id,fingerprint,'
-                               'device_id,ip,ip_prefix,user_agent,accept_language,created_at) '
-                               'VALUES(?,?,?,?,?,?,?,?,?)',
+                               'device_id,ip,ip_prefix,user_agent,accept_language,created_at,'
+                               'reason) VALUES(?,?,?,?,?,?,?,?,?,?)',
                        (user_id, company_id, fingerprint, req.device_id, ip[:80],
                         security.ip_prefix(ip),
                         (req.environ.get('HTTP_USER_AGENT') or '')[:300],
-                        (req.environ.get('HTTP_ACCEPT_LANGUAGE') or '')[:120], now))
+                        (req.environ.get('HTTP_ACCEPT_LANGUAGE') or '')[:120], now,
+                        'signup_' + selected_plan))
                     email_user = {'id': user_id, 'username': username,
                                   'full_name': full_name, 'email': email_norm,
                                   'company_id': company_id}

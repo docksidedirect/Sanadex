@@ -238,7 +238,8 @@ TABLES = {
     'signup_guards': [('user_id', 'int', 0), ('fingerprint', 'str', ''),
                       ('device_id', 'str', ''), ('ip', 'str', ''),
                       ('ip_prefix', 'str', ''), ('user_agent', 'str', ''),
-                      ('accept_language', 'str', ''), ('created_at', 'ts', 0)],
+                      ('accept_language', 'str', ''), ('created_at', 'ts', 0),
+                      ('reason', 'str', '')],
     'trial_claims': [('user_id', 'int', 0), ('kind', 'str', ''),
                      ('value_hash', 'str', ''), ('verified_at', 'ts', 0),
                      ('created_at', 'ts', 0)],
@@ -833,6 +834,31 @@ def lock_legacy_shared_accounts(conn):
     return len(rows)
 
 
+def rekey_signup_guards(conn):
+    """One-time v2 fingerprint re-key from stored request attributes.
+
+    Old guards included the signed device cookie in their HMAC, so clearing the
+    cookie produced a new fingerprint.  Recompute every existing row from the
+    server-stored UA, language and /24 prefix so past trials still count.
+    """
+    if one(conn, "SELECT id FROM app_meta WHERE k='signup_fingerprint_v2'"):
+        return
+    try:
+        from security import signup_fingerprint
+    except Exception:
+        return
+    rows = q(conn, 'SELECT id, user_agent, accept_language, ip_prefix FROM signup_guards')
+    for row in rows:
+        fp = signup_fingerprint(row.get('user_agent') or '',
+                               row.get('accept_language') or '',
+                               row.get('ip_prefix') or '')
+        conn.execute('UPDATE signup_guards SET fingerprint=? WHERE id=?',
+                     (fp, row['id']))
+    conn.execute("INSERT INTO app_meta(k,v) VALUES('signup_fingerprint_v2',?)",
+                 (str(int(time.time())),))
+    conn.commit()
+
+
 # --------------------------------------------------------------------------- #
 # seed
 # --------------------------------------------------------------------------- #
@@ -1195,6 +1221,7 @@ def init_db():
         migrate(conn)
         backfill_tenancy(conn)
         seed(conn)
+        rekey_signup_guards(conn)
         lock_legacy_shared_accounts(conn)
         _sync_pinned_admin_password(conn)
     finally:

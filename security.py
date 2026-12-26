@@ -220,13 +220,26 @@ def ip_prefix(ip):
         return (ip or '')[:24]
 
 
-def device_fingerprint(req):
-    device_id = req.ensure_device_id()
-    ua = req.environ.get('HTTP_USER_AGENT') or ''
-    lang = req.environ.get('HTTP_ACCEPT_LANGUAGE') or ''
-    material = '|'.join((device_id, ua[:400], lang[:120], ip_prefix(client_ip(req))))
-    return hmac.new(SECRET.encode('utf-8'), ('signup:' + material).encode('utf-8'),
+FINGERPRINT_VERSION = 'signup-v2:'
+
+
+def signup_fingerprint(user_agent, accept_language, ip_prefix_value):
+    """Stable trial fingerprint: User-Agent, Accept-Language and /24 only.
+
+    The signed device cookie is deliberately excluded.  Clearing the cookie or
+    changing device_id must not create a new trial identity.  The IP prefix is
+    one hash input, never a block by itself.
+    """
+    material = '|'.join(((user_agent or '')[:300], (accept_language or '')[:120],
+                         (ip_prefix_value or '')))
+    return hmac.new(SECRET.encode('utf-8'), (FINGERPRINT_VERSION + material).encode('utf-8'),
                     hashlib.sha256).hexdigest()
+
+
+def device_fingerprint(req):
+    return signup_fingerprint(req.environ.get('HTTP_USER_AGENT') or '',
+                              req.environ.get('HTTP_ACCEPT_LANGUAGE') or '',
+                              ip_prefix(client_ip(req)))
 
 
 # --------------------------------------------------------------------------- #
