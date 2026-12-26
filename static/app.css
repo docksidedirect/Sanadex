@@ -399,6 +399,21 @@ table.table { font-size: 13.5px; }
 .table td.num, .table th.num { text-align: end; font-family: var(--mono); font-variant-numeric: tabular-nums; }
 .table .act { text-align: end; white-space: nowrap; }
 .table .act .btn { margin-inline-start: 4px; }
+.license-users-table { width: 100%; table-layout: fixed; }
+.license-users-table th, .license-users-table td { white-space: normal; overflow-wrap: anywhere; }
+.license-users-table th:nth-child(1), .license-users-table td:nth-child(1) { width: 21%; }
+.license-users-table th:nth-child(2), .license-users-table td:nth-child(2) { width: 10%; }
+.license-users-table th:nth-child(3), .license-users-table td:nth-child(3) { width: 10%; }
+.license-users-table th:nth-child(4), .license-users-table td:nth-child(4) { width: 7%; }
+.license-users-table th:nth-child(5), .license-users-table td:nth-child(5) { width: 10%; }
+.license-users-table th:nth-child(6), .license-users-table td:nth-child(6) {
+  width: 42%; white-space: normal; text-align: start;
+}
+.license-users-table .act .inline-form {
+  display: inline-block; margin: 0 4px 5px 0; vertical-align: top;
+}
+.license-users-table .act .btn { margin: 0 4px 5px 0; }
+.license-users-table .act .select { width: 100% !important; max-width: 220px; margin-bottom: 4px; }
 .table tfoot td { padding: 10px 12px; border-top: 2px solid var(--line-strong); font-weight: 700;
   background: var(--surface-2); }
 .table .subtle { color: var(--muted); font-size: 12px; }
